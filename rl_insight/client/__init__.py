@@ -71,10 +71,8 @@ def register_targets(
                 "[rl-insight] Cannot register Prometheus targets through Ray"
             )
     elif PushMonitorClient is not None and isinstance(client, PushMonitorClient):
-        poller = client._poller
-        if poller is not None:
-            poller.targets.set_targets(server_addresses, labels)
-            logger.info(
-                "[rl-insight] Registered %d push scrape targets in-process",
-                len(server_addresses),
-            )
+        client.register_metrics(server_addresses, job_name, labels)
+        logger.info(
+            "[rl-insight] Registered %d push scrape targets in-process",
+            len(server_addresses),
+        )

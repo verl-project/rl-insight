@@ -28,6 +28,11 @@ from omegaconf import OmegaConf
 MISSING = object()
 
 
+def _sink_labels(conf: Any) -> dict[str, str]:
+    values = dict(OmegaConf.select(conf, "labels") or {})
+    return {str(key): str(value) for key, value in values.items()}
+
+
 def _select(rule: Any, key: str) -> Any:
     return OmegaConf.select(rule, key, default=MISSING)
 
@@ -87,3 +92,11 @@ def collect_env_tags(
             text = str(fmt).format(value=text)
         tags[str(tag)] = text
     return tags
+
+
+def collect_sink_tags(conf: Any) -> dict[str, str]:
+    """Merge environment-derived tags with configured task labels."""
+    return {
+        **collect_env_tags(OmegaConf.select(conf, "tags_from_env")),
+        **_sink_labels(conf),
+    }

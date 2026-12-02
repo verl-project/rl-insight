@@ -28,7 +28,7 @@ from ..base import MonitorClient
 from .driver import build_sink
 from .poller import PrometheusPoller, set_active_registry
 from .sinks.base import PushSink
-from .tags import collect_env_tags
+from .tags import collect_sink_tags
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.WARNING)
@@ -61,6 +61,7 @@ class _BoundSink:
     rollout_prefix: str
     tags: dict[str, str]
     metric_rules: dict[str, _MetricRule] | None = None
+    config: Any = None
     alive: bool = True
 
 
@@ -97,6 +98,33 @@ class PushMonitorClient(MonitorClient):
         self._closed = False
         atexit.register(self.close)
 
+    @property
+    def metrics_endpoint(self) -> str:
+        return next(
+            (
+                bound.sink.metrics_endpoint
+                for bound in self._bound
+                if hasattr(bound.sink, "metrics_endpoint")
+            ),
+            "",
+        )
+
+    def register_metrics(self, addresses, job, labels) -> bool:
+        """Publish raw exporter targets to the sink-owned Prometheus collector."""
+        from .poller import get_active_registry
+
+        registry = next(
+            (
+                bound.sink.target_registry
+                for bound in self._bound
+                if hasattr(bound.sink, "target_registry")
+            ),
+            None,
+        ) or get_active_registry()
+        if registry is not None:
+            registry.set_targets(addresses, labels, job_name=job)
+        return True
+
     # -- MonitorClient -----------------------------------------------------
     def apply_event(self, event: dict[str, Any]) -> None:
         kind = str(event.get("kind"))
@@ -122,7 +150,10 @@ class PushMonitorClient(MonitorClient):
         event_tags = _scalar_string_tags(event.get("labels"))
         default_method = self._method_for_kind(kind)
         for bound in list(self._bound):
-            if not bound.alive or STREAM_METRIC not in bound.streams:
+            streams = set(bound.streams)
+            if OmegaConf.select(bound.config, "streams_from_rollout", default=False):
+                streams.add(STREAM_ROLLOUT)
+            if not bound.alive or STREAM_METRIC not in streams:
                 continue
             rule = (
                 None if bound.metric_rules is None else bound.metric_rules.get(raw_name)
@@ -279,7 +310,8 @@ def _bind_sink(sink: PushSink, sink_conf: Any) -> _BoundSink | None:
             rollout_prefix=_select_or(
                 sink_conf, "rollout_name_prefix", DEFAULT_ROLLOUT_PREFIX
             ),
-            tags=collect_env_tags(OmegaConf.select(sink_conf, "tags_from_env")),
+            tags=collect_sink_tags(sink_conf),
+            config=sink_conf,
             metric_rules=_metric_mapping(sink_conf),
         )
     except Exception as exc:  # noqa: BLE001 - bad config disables one sink only
@@ -335,7 +367,7 @@ def create_push_monitor_client(conf: DictConfig) -> PushMonitorClient | None:
     usable sink, or every driver fails to load.
     """
     global _active_client
-    if _active_client is not None:
+    if _active_client is not None and not _active_client._closed:
         return _active_client
     push_conf = OmegaConf.select(conf, "push")
     sink_confs = OmegaConf.select(push_conf, "sinks") if push_conf is not None else None
@@ -362,7 +394,20 @@ def create_push_monitor_client(conf: DictConfig) -> PushMonitorClient | None:
     rules = OmegaConf.select(push_conf, "rollout.metrics")
     interval = _parse_interval(push_conf)
     poller: PrometheusPoller | None = None
-    if rules and any(STREAM_ROLLOUT in b.streams for b in bound):
+    target_registries = [
+        b.sink.target_registry for b in bound if hasattr(b.sink, "target_registry")
+    ]
+    if target_registries:
+        if rules or len(target_registries) > 1:
+            logger.warning(
+                "[rl-insight] raw Prometheus export requires one collector and no "
+                "rollout translation rules; monitoring disabled."
+            )
+            for binding in bound:
+                binding.sink.close()
+            return None
+        set_active_registry(target_registries[0])
+    elif rules and any(STREAM_ROLLOUT in b.streams for b in bound):
         poller = PrometheusPoller(
             rules=rules,
             interval_seconds=interval,
@@ -375,7 +420,11 @@ def create_push_monitor_client(conf: DictConfig) -> PushMonitorClient | None:
         set_active_registry(None)
 
     client = PushMonitorClient(metric_prefix, trace_prefix, bound, poller)
-    if poller is not None:
-        poller.start()
-    _active_client = client
-    return client
+    try:
+        if poller is not None:
+            poller.start()
+        _active_client = client
+        return client
+    except BaseException:
+        client.close()
+        raise

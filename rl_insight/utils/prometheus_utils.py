@@ -257,7 +257,9 @@ def start_metrics_http_server(port: int, addr: str = "") -> None:
 class MetricRegistry:
     """Lazy registry of ``prometheus_client`` Counter/Gauge/Histogram objects keyed by metric name + label set."""
 
-    def __init__(self, namespace: str = "", subsystem: str = "") -> None:
+    def __init__(
+        self, namespace: str = "", subsystem: str = "", *, registry=None
+    ) -> None:
         """
         Args:
             namespace: Passed as Prometheus metric namespace (prefix segment).
@@ -265,6 +267,7 @@ class MetricRegistry:
         """
         self._namespace = namespace
         self._subsystem = subsystem
+        self._registry_options = {} if registry is None else {"registry": registry}
         self._counters: dict[tuple[str, tuple[str, ...]], object] = {}
         self._gauges: dict[tuple[str, tuple[str, ...]], object] = {}
         self._histograms: dict[tuple[str, tuple[str, ...]], object] = {}
@@ -281,6 +284,7 @@ class MetricRegistry:
                 labelnames=label_names,
                 namespace=self._namespace,
                 subsystem=self._subsystem,
+                **self._registry_options,
             )
         return self._counters[key]
 
@@ -296,6 +300,7 @@ class MetricRegistry:
                 labelnames=label_names,
                 namespace=self._namespace,
                 subsystem=self._subsystem,
+                **self._registry_options,
             )
         return self._gauges[key]
 
@@ -318,6 +323,7 @@ class MetricRegistry:
                 labelnames=label_names,
                 namespace=self._namespace,
                 subsystem=self._subsystem,
+                **self._registry_options,
                 **kw,
             )
         return self._histograms[key]
@@ -411,6 +417,10 @@ def update_prometheus_config(
     client = _get_worker_client()
     if client is not None:
         register_targets(client, server_addresses, job_name, labels, context=context)
+    elif not (context and _register_targets(server_addresses, job_name, labels, context)):
+        logger.warning(
+            "[rl-insight] No active monitor client; scrape targets were not registered"
+        )
 
 
 def register_prometheus_targets(

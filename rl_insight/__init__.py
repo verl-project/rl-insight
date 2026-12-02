@@ -64,6 +64,10 @@ _EXPORTS = {
     "trace_span": ".api",
     "trace_state": ".api",
     "update_prometheus_config": ".utils",
+    "RuntimeConfigError": ".utils.monitor_config_loader",
+    "serialize_runtime_config": ".utils.monitor_config_loader",
+    "deserialize_runtime_config": ".utils.monitor_config_loader",
+    "runtime_config_env": ".utils.monitor_config_loader",
 }
 
 __all__ = list(_EXPORTS) + ["__version__"]

@@ -81,6 +81,7 @@ class _MonitorState:
 _STATE = _MonitorState()
 _push_bootstrap_lock = threading.Lock()
 _push_bootstrap_attempted = False
+_last_monitor_config: DictConfig | None = None
 
 
 def init(
@@ -101,7 +102,11 @@ def init(
         Repeated calls are ignored with ``RuntimeWarning``. Ray backend requires ``ray.init()`` first.
         The first initialization fixes the Hub's experiment names, using defaults if omitted.
     """
-    global _STATE
+    global _STATE, _last_monitor_config
+    if config is None:
+        configured_path = os.environ.get("RL_INSIGHT_CONFIG", "").strip()
+        if configured_path and os.path.isfile(configured_path):
+            config = OmegaConf.load(configured_path)
     if _STATE.enabled:
         warnings.warn(
             "[rl-insight] monitor.init() called more than once; "
@@ -112,12 +117,19 @@ def init(
         return
 
     monitor_conf = load_monitor_config(config)
+    _last_monitor_config = OmegaConf.create(
+        OmegaConf.to_container(monitor_conf, resolve=True)
+    )
     backend = str(OmegaConf.select(monitor_conf, "server.backend") or "").strip()
     metadata = {
-        "project": project if project is not None else MonitorDefaults.PROJECT_NAME,
+        "project": project
+        or os.environ.get("RL_INSIGHT_PROJECT_NAME")
+        or os.environ.get("PROJECT_NAME")
+        or MonitorDefaults.PROJECT_NAME,
         "experiment_name": experiment_name
-        if experiment_name is not None
-        else MonitorDefaults.EXPERIMENT_NAME,
+        or os.environ.get("RL_INSIGHT_EXPERIMENT_NAME")
+        or os.environ.get("EXPERIMENT_NAME")
+        or MonitorDefaults.EXPERIMENT_NAME,
     }
     # Only the Ray backend talks to the external RL-Insight server; direct-emit
     # backends (e.g. push) intentionally run without a server URL.
@@ -166,13 +178,16 @@ def _get_worker_client() -> MonitorClient | None:
         return _STATE.client
 
     try:
-        conf = load_monitor_config()
+        conf = _last_monitor_config
+        if conf is None:
+            conf = load_monitor_config()
         backend = str(OmegaConf.select(conf, "server.backend") or "").strip()
+        if backend == MonitorBackend.PUSH:
+            _start_push_worker(conf)
+            return _STATE.client
         if backend == MonitorBackend.RAY:
             conf.pop("run_metadata", None)
             return _prepare_monitor_client(conf)
-        if backend == MonitorBackend.PUSH:
-            _start_push_worker(conf)
     except Exception:
         logger.exception("[rl-insight] Cannot start worker monitor client")
     return _STATE.client
@@ -184,10 +199,9 @@ def _start_push_worker(conf: DictConfig) -> None:
         if _STATE.client is not None or _push_bootstrap_attempted:
             return
         _push_bootstrap_attempted = True
-        from .client.push.client import get_push_task_names
-
-        project, experiment_name = get_push_task_names(conf)
-        init(project=project, experiment_name=experiment_name)
+        project = os.environ.get("RL_INSIGHT_PROJECT_NAME")
+        experiment_name = os.environ.get("RL_INSIGHT_EXPERIMENT_NAME")
+        init(project=project, experiment_name=experiment_name, config=conf)
 
 
 def get_context() -> RunContext | None:
