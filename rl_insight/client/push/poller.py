@@ -22,9 +22,12 @@ backend is active.
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import threading
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -49,12 +52,15 @@ class Target:
 
 
 class TargetRegistry:
-    """Process-local, de-duplicated set of rollout scrape targets."""
+    """De-duplicated rollout scrape targets shared across worker processes."""
 
-    def __init__(self) -> None:
+    _FILE_NAME = "rl_insight_prometheus_targets.json"
+
+    def __init__(self, store_path: str | None = None) -> None:
         self._targets: dict[str, dict[str, str]] = {}
         self._jobs: dict[str, str | None] = {}
         self._lock = threading.Lock()
+        self._store_path = str(store_path) if store_path else None
 
     def set_targets(
         self,
@@ -66,14 +72,52 @@ class TargetRegistry:
         """Register/replace targets keyed by address; later calls upsert."""
         per_target = list(labels) if labels is not None else [None] * len(addresses)
         with self._lock:
+            self._load_shared()
             for address, target_labels in zip(addresses, per_target):
                 self._targets[str(address)] = {
                     str(k): str(v) for k, v in (target_labels or {}).items()
                 }
                 self._jobs[str(address)] = job_name
+            self._save_shared()
+
+    def _path(self) -> Path | None:
+        if self._store_path:
+            return Path(self._store_path)
+        if not os.environ.get("RL_INSIGHT_PROJECT_NAME"):
+            return None
+        runtime_dir = os.environ.get("RL_INSIGHT_RUNTIME_DIR") or os.environ.get("TMPDIR") or "/tmp"
+        return Path(runtime_dir) / self._FILE_NAME
+
+    def _load_shared(self) -> None:
+        path = self._path()
+        if path is None or not path.is_file():
+            return
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            for address, entry in payload.items():
+                self._targets[str(address)] = dict(entry.get("labels") or {})
+                self._jobs[str(address)] = entry.get("job_name")
+        except (OSError, ValueError, TypeError, AttributeError):
+            logger.warning("[rl-insight] cannot load shared scrape targets from %s", path)
+
+    def _save_shared(self) -> None:
+        path = self._path()
+        if path is None:
+            return
+        payload = {
+            address: {"labels": labels, "job_name": self._jobs.get(address)}
+            for address, labels in self._targets.items()
+        }
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        try:
+            temporary.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+            os.replace(temporary, path)
+        except OSError:
+            logger.warning("[rl-insight] cannot persist shared scrape targets to %s", path)
 
     def snapshot(self) -> list[Target]:
         with self._lock:
+            self._load_shared()
             return [
                 Target(
                     address=address,

@@ -59,6 +59,17 @@ def test_target_registry_should_upsert_and_stringify_labels() -> None:
     }
 
 
+def test_target_registry_should_share_targets_between_processes(tmp_path: Any) -> None:
+    store_path = tmp_path / "targets.json"
+    writer = TargetRegistry(str(store_path))
+    reader = TargetRegistry(str(store_path))
+    writer.set_targets(["127.0.0.1:8000"], [{"replica": 2}], job_name="vllm")
+
+    assert reader.snapshot() == [
+        poller_module.Target(address="127.0.0.1:8000", labels={"replica": "2"}, job_name="vllm")
+    ]
+
+
 def _recording_poller(texts):
     emitted: list[tuple[Any, ...]] = []
     seq = iter(texts)

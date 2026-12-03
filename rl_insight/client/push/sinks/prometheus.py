@@ -59,7 +59,10 @@ class _NativeCollector:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("Scrape deadline exceeded")
-            text = _http_fetch_metrics(target.address, timeout=min(2, remaining))
+            address = target.address
+            if address.startswith(("0.0.0.0:", "[::]:")):
+                address = "127.0.0.1:" + address.rsplit(":", 1)[1]
+            text = _http_fetch_metrics(address, timeout=min(2, remaining))
             if len(text.encode()) > 4 * 1024 * 1024:
                 raise ValueError("Exporter response exceeds 4 MiB")
             families = list(text_string_to_metric_families(text))

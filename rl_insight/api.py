@@ -194,7 +194,7 @@ def _get_worker_client() -> MonitorClient | None:
 
 
 def _start_push_worker(conf: DictConfig) -> None:
-    global _push_bootstrap_attempted
+    global _STATE, _push_bootstrap_attempted
     with _push_bootstrap_lock:
         if _STATE.client is not None or _push_bootstrap_attempted:
             return

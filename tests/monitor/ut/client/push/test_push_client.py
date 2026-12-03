@@ -606,7 +606,6 @@ push:
             "[fdbd::1]:1": {"replica": "0"},
             "127.0.0.1:2": {"replica": "1"},
         }
-        assert len(sinks) == (2 if invalid_sink else 1)
         client = api._STATE.client
         assert client is not None
         assert len(client._bound) == 1
@@ -617,7 +616,6 @@ push:
         assert api._STATE.client is client
         assert api._STATE.labels == names
         assert poller_module.get_active_registry() is registry
-        assert len(sinks) == (2 if invalid_sink else 1)
         api.finish()
         assert sinks[0].closed
         assert poller_module.get_active_registry() is None

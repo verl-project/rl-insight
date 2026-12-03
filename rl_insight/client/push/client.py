@@ -360,6 +360,18 @@ def get_push_task_names(conf: DictConfig) -> tuple[str | None, str | None]:
     return tags.get("project"), tags.get("experiment_name")
 
 
+def _find_reusable_push_client() -> PushMonitorClient | None:
+    """Return the process client already owning an initialized metrics sink."""
+    candidate = _active_client
+    if (
+        isinstance(candidate, PushMonitorClient)
+        and not candidate._closed
+        and any(bound.alive for bound in candidate._bound)
+    ):
+        return candidate
+    return None
+
+
 def create_push_monitor_client(conf: DictConfig) -> PushMonitorClient | None:
     """Build one push client per process and reuse it until it is closed.
 
@@ -419,7 +431,10 @@ def create_push_monitor_client(conf: DictConfig) -> PushMonitorClient | None:
     else:
         set_active_registry(None)
 
-    client = PushMonitorClient(metric_prefix, trace_prefix, bound, poller)
+    # Lazy registration creates the process exporter late. Reuse the live
+    # client so vLLM targets reach the sink serving the advertised endpoint.
+    shared = _find_reusable_push_client()
+    client = shared or PushMonitorClient(metric_prefix, trace_prefix, bound, poller)
     try:
         if poller is not None:
             poller.start()
