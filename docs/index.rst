@@ -38,6 +38,7 @@ and visualization.
    BaseClusterParser Interface<developer_guides/baseclusterparser_interface>
    DataRule Extending Guide <developer_guides/rule_extending_guide>
    Memory Parser Guide <developer_guides/memory_parser_guide>
+   Agent Coding Guide <developer_guides/agent_coding>
 
 Contribution
 -------------
