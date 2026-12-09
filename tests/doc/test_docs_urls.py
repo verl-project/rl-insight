@@ -28,6 +28,7 @@ import os
 import re
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 import requests
 
@@ -42,6 +43,10 @@ URL_CHECK_ATTEMPTS = 3
 URL_CHECK_RETRY_DELAY = 1
 TEMPLATE_MARKERS = ("<", "${", "{")
 TEXT_SUFFIXES = {".md", ".rst", ".txt", ".py"}
+
+# Hosts that GitHub-hosted CI runners cannot reach (overseas egress is blocked
+# by their WAF/geo policies), so their links must not be treated as broken.
+CI_UNREACHABLE_HOSTS = frozenset({"gitcode.com"})
 
 
 def get_all_files_in_docs() -> list[Path]:
@@ -123,20 +128,49 @@ def is_template_url(url: str) -> bool:
     return any(marker in url for marker in TEMPLATE_MARKERS)
 
 
+def is_ci_unreachable_host(url: str) -> bool:
+    """
+    Skip links on hosts that GitHub-hosted runners cannot reach, such as
+    gitcode.com behind Huawei Cloud WAF. The links stay in the docs because
+    they work for users; only the CI reachability check ignores them.
+    """
+    host = (urlparse(url).hostname or "").lower()
+    return any(
+        host == skipped or host.endswith("." + skipped)
+        for skipped in CI_UNREACHABLE_HOSTS
+    )
+
+
+def test_is_ci_unreachable_host() -> None:
+    assert is_ci_unreachable_host("https://gitcode.com/Ascend/slime-ascend")
+    assert is_ci_unreachable_host("https://www.gitcode.com/Ascend/slime-ascend")
+    assert not is_ci_unreachable_host("https://github.com/verl-project/rl-insight")
+    assert not is_ci_unreachable_host("https://notgitcode.com/example")
+
+
 def test_docs_folder_all_urls_are_valid():
     """
     Test that all URLs inside docs directory files are valid and reachable.
     """
     all_files = get_all_files_in_docs()
     invalid_links = []
+    skipped_links = []
 
     for file in all_files:
         urls = extract_urls_from_file(file)
         for url in urls:
             if is_template_url(url):
                 continue
+            if is_ci_unreachable_host(url):
+                skipped_links.append(f"{file} -> {url}")
+                continue
             if not is_url_valid(url):
                 invalid_links.append(f"{file} -> {url}")
+
+    if skipped_links:
+        print(f"Skipped {len(skipped_links)} CI-unreachable URLs:")
+        for link in skipped_links:
+            print(f"  {link}")
 
     # Assert no invalid links exist
     assert len(invalid_links) == 0, (
