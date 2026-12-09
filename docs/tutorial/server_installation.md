@@ -197,7 +197,7 @@ docker run -d --name rl-insight --network host --stop-timeout 45 \
 
 | Option                     | Meaning                                                                                                        |
 | -------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `--network host`         | Services bind`0.0.0.0`, so ports 18080 / 9090 / 3200 / 3000 are published on the host directly (Linux only). |
+| `--network host`         | Services bind `0.0.0.0`, so ports 18080 / 9090 / 3200 / 3000 / 4318 are published on the host directly (Linux only). |
 | `--stop-timeout 45`      | Allow time for graceful shutdown (Prometheus data flush) before SIGKILL.                                       |
 | `--shm-size=2g`          | Shared memory headroom; the Docker default of 64MB is too small.                                               |
 | `-v rl-insight-data:...` | Persist server data in a named volume (see**Data Persistence** below).                                   |
@@ -210,19 +210,20 @@ With `--network host`, service ports land on the host unchanged and cannot be re
 
 ```bash
 docker run -d --name rl-insight --stop-timeout 45 --shm-size=2g \
-    -p 18080:18080 -p 9090:9090 -p 3200:3200 -p 13000:3000 \
+    -p 18080:18080 -p 9090:9090 -p 3200:3200 -p 13000:3000 -p 4318:4318 \
     -v rl-insight-data:/root/.rl-insight/data \
     rl-insight:latest
 ```
 
 The example above maps Grafana to host port 13000 to avoid a conflict with an existing Grafana instance; browse `http://<server-ip>:13000`.
 
-| Container port | Service           |
-| -------------- | ----------------- |
-| 18080          | rl-insight web UI |
-| 9090           | Prometheus        |
-| 3200           | Tempo             |
-| 3000           | Grafana           |
+| Container port | Service |
+| --- | --- |
+| 18080 | RL-Insight server API and discovery |
+| 9090 | Prometheus HTTP API and UI |
+| 3200 | Tempo query API |
+| 3000 | Grafana HTTP |
+| 4318 | Tempo OTLP HTTP ingestion (`/v1/traces`) |
 
 ### Health Check and Logs
 

@@ -215,7 +215,7 @@ def get_context() -> RunContext | None:
         import ray
         from ray.exceptions import RayError
 
-        from .client.ray_monitor_client import _current_job_actor_name
+        from .client.ray.client import _current_job_actor_name
         from .utils.constants import MonitorRayActor
 
         if not ray.is_initialized():

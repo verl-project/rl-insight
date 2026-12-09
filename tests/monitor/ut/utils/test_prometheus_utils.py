@@ -214,7 +214,7 @@ def test_update_prometheus_config_should_submit_normalized_targets_to_ray_hub(
 ) -> None:
     import ray
 
-    from rl_insight.client import ray_monitor_client
+    from rl_insight.client.ray import client as ray_monitor_client
 
     implementation = cast(
         Any, ray_monitor_client.MonitorHubActor

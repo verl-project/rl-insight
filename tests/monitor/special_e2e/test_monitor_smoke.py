@@ -32,7 +32,7 @@ import requests
 import rl_insight as insight
 from rl_insight import agent_loop_session, trace_span
 from rl_insight.agent_loop import agent_loop_lane_id
-from rl_insight.client.ray_monitor_client import _current_job_actor_name
+from rl_insight.client.ray.client import _current_job_actor_name
 from rl_insight.utils.constants import MonitorRayActor
 from rl_insight.utils.protocol import SDK_VERSION_HEADER
 

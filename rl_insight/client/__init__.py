@@ -31,7 +31,7 @@ __all__ = ["create_monitor_client", "register_targets"]
 
 # Built-in clients. Keys must match ``server.backend`` in trainer config.
 try:
-    from .ray_monitor_client import MonitorRayClient, create_ray_monitor_client
+    from .ray.client import MonitorRayClient, create_ray_monitor_client
 
     register_monitor_client(MonitorBackend.RAY, create_ray_monitor_client)
 except ImportError as exc:

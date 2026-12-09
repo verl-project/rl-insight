@@ -80,7 +80,7 @@ def test_register_targets_does_not_contact_ray_for_trace_only_push(
 ) -> None:
     import ray
 
-    from rl_insight.client import ray_monitor_client
+    from rl_insight.client.ray import client as ray_monitor_client
 
     monkeypatch.delenv("RL_INSIGHT_CONFIG", raising=False)
     monkeypatch.delenv("RL_INSIGHT_SERVER_BACKEND", raising=False)
