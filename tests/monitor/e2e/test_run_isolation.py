@@ -172,7 +172,7 @@ import requests
 import yaml
 import rl_insight as insight
 from prometheus_client.parser import text_string_to_metric_families
-from rl_insight.client.ray_monitor_client import get_or_create_monitor_hub
+from rl_insight.client.ray.client import get_or_create_monitor_hub
 
 url = sys.argv[1]
 ray.init(num_cpus=2, include_dashboard=False, log_to_driver=False)

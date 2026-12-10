@@ -41,7 +41,7 @@ from typing import Any
 import ray
 import rl_insight as insight
 import rl_insight.api as _api
-from rl_insight.client.ray_monitor_client import _current_job_actor_name
+from rl_insight.client.ray.client import _current_job_actor_name
 from rl_insight.utils.constants import MonitorRayActor
 from rl_insight.utils import MonitorEventKind
 

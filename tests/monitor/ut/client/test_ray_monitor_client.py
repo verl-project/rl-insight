@@ -22,7 +22,7 @@ import pytest
 from omegaconf import OmegaConf
 
 from rl_insight import __version__
-from rl_insight.client import ray_monitor_client as client_module
+from rl_insight.client.ray import client as client_module
 from rl_insight.utils.constants import MonitorRayActor
 
 _JOB_ACTOR_NAME = f"{MonitorRayActor.NAME}_test123"

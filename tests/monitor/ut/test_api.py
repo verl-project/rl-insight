@@ -27,7 +27,7 @@ import ray
 from ray.exceptions import RayError
 
 from rl_insight import api
-from rl_insight.client import ray_monitor_client
+from rl_insight.client.ray import client as ray_monitor_client
 from rl_insight.utils.constants import MonitorEventKind
 from rl_insight.utils.protocol import RunContext
 

@@ -22,12 +22,12 @@ from typing import Any, cast
 import ray
 from omegaconf import DictConfig
 
-from .. import __version__
-from ..collector.ray_monitor_hub import MonitorHubActor
-from ..server.http_api import initialize_server_connection
-from ..utils.constants import MonitorRayActor, MonitorServer
-from ..utils.protocol import RunContext, require_version
-from .base import MonitorClient
+from ... import __version__
+from ...collector.ray_monitor_hub import MonitorHubActor
+from ...server.http_api import initialize_server_connection
+from ...utils.constants import MonitorRayActor, MonitorServer
+from ...utils.protocol import RunContext, require_version
+from ..base import MonitorClient
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.WARNING)
