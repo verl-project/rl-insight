@@ -13,7 +13,7 @@ Read [algorithm-contract.md](references/algorithm-contract.md) before running th
 analysis. Read [diagnostic-experience.md](references/diagnostic-experience.md)
 only when at least one final event contains association entries.
 Use the exact Chinese metric meanings in
-[metric-name-catalog.md](../../../docs/monitor/metric-name-catalog.md) when
+[metric-name-catalog.md](../../../docs/programming_guide/metric_name_catalog.md) when
 rendering association tables.
 
 ## 1. Environment check
