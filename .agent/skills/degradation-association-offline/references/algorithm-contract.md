@@ -79,5 +79,5 @@ these final events grouped by metric category for model interpretation.
 `analysis.json` stores the complete CLI result, and the model saves its final
 Markdown table and diagnosis as `report.md`. Each table row includes the exact
 Chinese metric meaning from
-[metric-name-catalog.md](../../../../docs/monitor/metric-name-catalog.md)
+[metric-name-catalog.md](../../../../docs/programming_guide/metric_name_catalog.md)
 in the docs directory.
