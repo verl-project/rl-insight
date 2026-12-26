@@ -136,8 +136,8 @@ Useful environment variables:
 
 ## Roadmap
 
-- Q1 Roadmap https://github.com/verl-project/rl-insight/issues/6
-- Q2 Roadmap https://github.com/verl-project/rl-insight/issues/49
+- [RL-Insight 27Q1 Roadmap](https://github.com/verl-project/rl-insight/issues/251)
+- [All open roadmap issues](https://github.com/verl-project/rl-insight/issues?q=is%3Aissue%20state%3Aopen%20label%3Aroadmap)
 
 ## Documentation
 

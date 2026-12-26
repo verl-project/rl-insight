@@ -89,7 +89,7 @@ repeat the category name and do not insert separator rows or horizontal rules
 between metrics or category blocks. The following table is mandatory: do not
 replace it with JSON, bullets, prose, or a summary; do not add, remove, rename,
 or reorder columns; and do not omit returned Top-K rows. Copy each Chinese
-meaning verbatim from `docs/monitor/metric-name-catalog.md`; do not
+meaning verbatim from `docs/programming_guide/metric_name_catalog.md`; do not
 translate, shorten, or infer it. Copy the stored `association_percent` number directly and
 append `%`; never multiply, divide, normalize, or recalculate it. Reproduce this
 structure exactly:
