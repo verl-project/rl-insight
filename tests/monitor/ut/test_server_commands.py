@@ -152,6 +152,25 @@ def test_add_targets_should_reject_empty_jobs_before_request(
     assert "jobs must be a non-empty list" in capsys.readouterr().err
 
 
+def test_add_targets_should_reject_missing_job_name_before_request(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, capsys
+) -> None:
+    target_file = tmp_path / "targets.yaml"
+    target_file.write_text("jobs:\n  - targets: [node-a:9100]\n", encoding="utf-8")
+    store_factory = MagicMock()
+    monkeypatch.setattr(
+        commands_module.PrometheusTargetStore, "from_config", store_factory
+    )
+
+    result = commands_module.ServerCommands().add_targets(
+        argparse.Namespace(target_file=target_file, config=None)
+    )
+
+    assert result == 2
+    store_factory.assert_not_called()
+    assert "job_name must be a non-empty string" in capsys.readouterr().err
+
+
 def test_add_targets_should_fail_when_reload_raises(
     monkeypatch: pytest.MonkeyPatch, tmp_path, capsys
 ) -> None:

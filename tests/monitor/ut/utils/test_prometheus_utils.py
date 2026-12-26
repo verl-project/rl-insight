@@ -204,6 +204,31 @@ def test_register_should_preserve_concurrent_cross_process_updates(tmp_path) -> 
     }
 
 
+@pytest.mark.parametrize("job_name", ["", "   ", None])
+def test_register_should_reject_empty_job_name(tmp_path, job_name: str | None) -> None:
+    store = prometheus_module.PrometheusTargetStore(tmp_path / "prometheus.yml", 9090)
+
+    with pytest.raises(ValueError, match="job_name must be a non-empty string"):
+        store.register(
+            cast(Any, job_name),
+            [prometheus_module.PrometheusTarget("host-a:9000")],
+        )
+
+    assert not (tmp_path / "prometheus-targets.yml").exists()
+
+
+def test_register_should_preserve_targets_when_job_name_is_empty(tmp_path) -> None:
+    targets_file = tmp_path / "prometheus-targets.yml"
+    original = "- targets: [existing:9000]\n  labels: {rl_insight_job: trainers}\n"
+    targets_file.write_text(original, encoding="utf-8")
+    store = prometheus_module.PrometheusTargetStore(tmp_path / "prometheus.yml", 9090)
+
+    with pytest.raises(ValueError, match="job_name must be a non-empty string"):
+        store.register("", [prometheus_module.PrometheusTarget("host-a:9000")])
+
+    assert targets_file.read_text(encoding="utf-8") == original
+
+
 @pytest.mark.parametrize(
     "context", [None, RunContext("override", "alternate", "http://other:18080")]
 )

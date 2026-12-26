@@ -98,6 +98,11 @@ class PrometheusTargetStore:
     def register(
         self, job_name: str, targets: Sequence[PrometheusTarget]
     ) -> dict[str, Any]:
+        job_name = str(job_name or "").strip()
+        if not job_name:
+            raise ValueError(
+                "[rl-insight] Prometheus target job_name must be a non-empty string"
+            )
         incoming = {
             str(item.target): {str(k): str(v) for k, v in item.labels.items()}
             for item in targets
