@@ -204,6 +204,56 @@ def test_apply_event_should_export_trace_when_trace_collection_is_enabled(
     )
 
 
+def test_apply_event_should_forward_custom_buckets_and_span_context(
+    hub: Any,
+) -> None:
+    hub.apply_event(
+        {
+            "kind": "histogram",
+            "name": "agent_episode_duration_seconds",
+            "value": 12.5,
+            "buckets": (0.1, 1.0, 60.0, 1800.0),
+            "labels": {"trainer": "slime"},
+        }
+    )
+    hub._registry.distribution.assert_called_once_with(
+        "agent_episode_duration_seconds",
+        "",
+        12.5,
+        {},
+        {"trainer": "slime", "project": "p", "experiment_name": "e"},
+        buckets=(0.1, 1.0, 60.0, 1800.0),
+    )
+
+    span_context = {
+        "trace_id": "0123456789abcdef0123456789abcdef",
+        "span_id": "1111111111111111",
+        "parent_span_id": "2222222222222222",
+        "trace_flags": 1,
+    }
+    hub.apply_event(
+        {
+            "kind": "trace",
+            "name": "agent_generation",
+            "start_time_ns": 100,
+            "end_time_ns": 200,
+            "attributes": {"agent.kind": "generation"},
+            "span_context": span_context,
+        }
+    )
+    hub._trace_collector.record_span.assert_called_once_with(
+        "agent_generation",
+        100,
+        200,
+        attributes={
+            "agent.kind": "generation",
+            "project": "p",
+            "experiment_name": "e",
+        },
+        span_context=span_context,
+    )
+
+
 @pytest.mark.parametrize(
     ("event", "message"),
     [({}, "missing required field"), ({"kind": "unknown"}, "Unknown event kind")],

@@ -224,6 +224,20 @@ def test_metric_helpers_should_emit_typed_events_when_monitoring_is_enabled(
         "experiment_name": "experiment-a",
         "worker": "w0",
     }
+    assert "buckets" not in recording_client.events[2]
+
+    api.metric_histogram(
+        "agent_episode_duration_seconds",
+        value=2.5,
+        buckets=(0.1, 1.0, 10.0),
+        trainer="slime",
+    )
+    assert recording_client.events[3]["buckets"] == (0.1, 1.0, 10.0)
+    assert recording_client.events[3]["labels"]["trainer"] == "slime"
+
+    # Invalid/boolean buckets are rejected before hitting the backend without raising.
+    api.metric_histogram("bad_bool_buckets", value=1.0, buckets=(False, True))  # type: ignore[arg-type]
+    assert len(recording_client.events) == 4
 
 
 def test_metric_log_preserves_each_observation_and_reserved_attributes(
@@ -428,6 +442,30 @@ def test_trace_span_should_copy_attributes_so_later_mutation_is_isolated(
     stored = recording_client.events[0]["attributes"]
     assert stored["k"] == "v"
     assert "added_later" not in stored
+    assert "span_context" not in recording_client.events[0]
+
+
+def test_trace_span_should_copy_optional_span_context(
+    recording_client: RecordingClient,
+) -> None:
+    span_context = {
+        "trace_id": "0123456789abcdef0123456789abcdef",
+        "span_id": "1111111111111111",
+        "parent_span_id": "2222222222222222",
+        "trace_flags": 1,
+    }
+    api.trace_span(
+        name="agent_generation",
+        start_time_ns=10,
+        end_time_ns=20,
+        attributes={"agent.kind": "generation"},
+        span_context=span_context,
+    )
+    span_context["span_id"] = "9999999999999999"
+
+    stored = recording_client.events[0]["span_context"]
+    assert stored["span_id"] == "1111111111111111"
+    assert stored["parent_span_id"] == "2222222222222222"
 
 
 def test_trace_op_sync_should_return_value_and_report_duration_span(

@@ -52,6 +52,7 @@ class _MetricRule:
     method: str | None
     scale: float
     tags: dict[str, str]
+    has_explicit_scale: bool = False
 
 
 @dataclass
@@ -139,6 +140,24 @@ class PushMonitorClient(MonitorClient):
                 method = rule.method or default_method
                 out_value = value * rule.scale
                 tags = {**bound.tags, **event_tags, **rule.tags}
+                # When a metric_mapping rule maps a histogram to emit_timer
+                # (explicitly via op: timer, or implicitly through PushSink's
+                # default emit_histogram fallback), preserve source-unit
+                # conversion (seconds -> us) once when scale was not explicitly
+                # configured, and never double-scale when scale was supplied.
+                if (
+                    method == "emit_histogram"
+                    and type(bound.sink).emit_histogram is PushSink.emit_histogram
+                    and "emit_histogram" not in bound.sink.__dict__
+                ):
+                    method = "emit_timer"
+                if (
+                    kind == MonitorEventKind.HISTOGRAM
+                    and method == "emit_timer"
+                    and not rule.has_explicit_scale
+                    and raw_name.endswith("_seconds")
+                ):
+                    out_value = value * 1_000_000.0
             self._safe(bound, method, suffix, out_value, tags)
 
     def _route_trace(self, event: dict[str, Any]) -> None:
@@ -146,14 +165,27 @@ class PushMonitorClient(MonitorClient):
         end_ns = int(event.get("end_time_ns", 0))
         suffix = f"{self._trace_prefix}{event.get('name', '')}"
         # Keep the raw attributes (including sequences) so a tracing sink can
-        # reconstruct the span; metrics-only sinks collapse to a duration timer
-        # via PushSink.emit_span's default.
+        # reconstruct the span; metrics-only sinks collapse legacy spans to a
+        # duration timer via PushSink.emit_span's default while skipping
+        # structured distributed spans carrying span_context.
         event_attrs = dict(event.get("attributes") or {})
+        span_context = event.get("span_context")
         for bound in list(self._bound):
             if not bound.alive or STREAM_TRACE not in bound.streams:
                 continue
             attributes = {**bound.tags, **event_attrs}
-            self._safe(bound, "emit_span", suffix, start_ns, end_ns, attributes)
+            if callable(getattr(bound.sink, "emit_trace_span", None)):
+                self._safe(
+                    bound,
+                    "emit_trace_span",
+                    suffix,
+                    start_ns,
+                    end_ns,
+                    attributes,
+                    span_context=span_context,
+                )
+            else:
+                self._safe(bound, "emit_span", suffix, start_ns, end_ns, attributes)
 
     def emit_rollout(
         self, name: str, op: str, value: float, tags: dict[str, str]
@@ -171,9 +203,9 @@ class PushMonitorClient(MonitorClient):
             merged = {**bound.tags, **dict(tags or {})}
             self._safe(bound, method, suffix, float(value), merged)
 
-    def _safe(self, bound: _BoundSink, method: str, *args: Any) -> None:
+    def _safe(self, bound: _BoundSink, method: str, *args: Any, **kwargs: Any) -> None:
         try:
-            getattr(bound.sink, method)(*args)
+            getattr(bound.sink, method)(*args, **kwargs)
         except Exception as exc:  # noqa: BLE001 - a sink must never break training
             if bound.alive:
                 logger.warning(
@@ -251,15 +283,21 @@ def _metric_mapping(sink_conf: Any) -> dict[str, _MetricRule] | None:
                 f"expected one of {sorted(_VALID_OPS)}"
             )
         method = None if op is None else _OP_METHOD[str(op)]
+        raw_scale = OmegaConf.select(item, "scale")
+        has_explicit_scale = raw_scale is not None
         try:
-            scale = float(OmegaConf.select(item, "scale", default=1.0))
+            scale = float(1.0 if raw_scale is None else raw_scale)
         except (TypeError, ValueError) as exc:
             raise ValueError(
                 f"metric_mapping[{index}] 'scale' must be numeric"
             ) from exc
         tags = _scalar_string_tags(OmegaConf.select(item, "tags"))
         rules[str(source)] = _MetricRule(
-            name=str(name), method=method, scale=scale, tags=tags
+            name=str(name),
+            method=method,
+            scale=scale,
+            tags=tags,
+            has_explicit_scale=has_explicit_scale,
         )
     return rules
 

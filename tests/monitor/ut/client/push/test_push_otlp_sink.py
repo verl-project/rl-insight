@@ -69,6 +69,58 @@ def test_emit_span_exports_backdated_span_with_clean_attributes() -> None:
     sink.close()
 
 
+def test_emit_trace_span_preserves_parent_child_links_and_sampling() -> None:
+    sink, exporter = _sink()
+    trace_id_hex = "0123456789abcdef0123456789abcdef"
+    root_id = "1111111111111111"
+    child_id = "2222222222222222"
+
+    sink.emit_trace_span(
+        "trace.agent_generation",
+        2_000_000,
+        3_000_000,
+        {"agent.kind": "generation"},
+        span_context={
+            "trace_id": trace_id_hex,
+            "span_id": child_id,
+            "parent_span_id": root_id,
+            "trace_flags": 1,
+        },
+    )
+    sink.emit_trace_span(
+        "trace.agent_episode",
+        1_000_000,
+        4_000_000,
+        {"agent.kind": "episode"},
+        span_context={
+            "trace_id": trace_id_hex,
+            "span_id": root_id,
+            "trace_flags": 1,
+        },
+    )
+    sink.emit_trace_span(
+        "trace.unsampled",
+        1_000_000,
+        2_000_000,
+        {"agent.kind": "episode"},
+        span_context={
+            "trace_id": trace_id_hex,
+            "span_id": "3333333333333333",
+            "trace_flags": 0,
+        },
+    )
+    sink.flush()
+
+    by_name = {span.name: span for span in exporter.get_finished_spans()}
+    assert set(by_name) == {"agent_episode", "agent_generation"}
+    assert f"{by_name['agent_episode'].context.trace_id:032x}" == trace_id_hex
+    assert f"{by_name['agent_episode'].context.span_id:016x}" == root_id
+    assert by_name["agent_episode"].parent is None
+    assert by_name["agent_generation"].parent is not None
+    assert f"{by_name['agent_generation'].parent.span_id:016x}" == root_id
+    sink.close()
+
+
 def test_custom_strip_prefix_and_service_name() -> None:
     sink, exporter = _sink(strip_name_prefix="", service_name="trainer-job")
     sink.emit_span("trace.op", 0, 1000, {})
