@@ -344,22 +344,24 @@ def test_router_dashboard_promql(tmp_path: Path) -> None:
         expr = Template(queries[title]).substitute(scope, __rate_interval="1m")
         return {"expr": expr, "eval_time": time, "exp_samples": list(samples)}
 
-    # Swap rates after one minute, then stop recording selections after two.
     counter = "vllm_router_policy_decisions_total"
+    p2c_a = series(counter, policy="power_of_two", worker="a")
+    p2c_b = series(counter, policy="power_of_two", worker="b")
     up = series("up")
     health = series("vllm_router_worker_health", worker="a")
     load = series("vllm_router_worker_load", worker="b")
+    # Swap rates after 1m, stop recording decisions after 2m and fail scrapes after 3m.
     inputs = {
-        series(counter, policy="power_of_two", worker="a"): "0+40x6 250+10x5 300+0x5",
-        series(counter, policy="power_of_two", worker="b"): "0+10x6 100+40x5 300+0x5",
-        series(counter, policy="random", worker="a"): "0+10x12 120+0x5",
-        up: "1+0x12 0+0x5",
-        health: "0+0x12 stale",
-        load: "2+0x12 stale",
+        p2c_a: "0+40x6 250+10x5 300+0x5 stale",
+        p2c_b: "0+10x6 100+40x5 300+0x5 stale",
+        series(counter, policy="random", worker="a"): "0+10x12 120+0x5 stale",
+        up: "1+0x18 0+0x5",
+        health: "1+0x12 0+0x5 stale",
+        load: "2+0x12 0+0x5 stale",
     }
     for key in scope:
         outside = series(counter, policy="power_of_two", worker="a", **{key: "other"})
-        inputs[outside] = "0+100x18"
+        inputs[outside] = "0+100x24"
 
     target = 'job="router",instance="r1"'
     a = "{" + target + ',policy="power_of_two",worker="a"}'
@@ -376,12 +378,27 @@ def test_router_dashboard_promql(tmp_path: Path) -> None:
         ),
         check(share, "1m", sample(a, 0.8), sample(b, 0.2), sample(other, 1)),
         check(share, "2m", sample(a, 0.2), sample(b, 0.8), sample(other, 1)),
-        check(share, "3m"),
         check("Prometheus scrape status", "1m", sample(up, 1)),
-        check("Worker health", "1m", sample(health, 0)),
+        check("Worker health", "1m", sample(health, 1)),
         check("In-flight requests by worker", "1m", sample(load, 2)),
-        check("Prometheus scrape status", "3m", sample(up, 0)),
-        check("Worker health", "3m"),
+        # A successful scrape still reports zero rates, but no share is defined.
+        check("Prometheus scrape status", "3m", sample(up, 1)),
+        check(
+            "Routing decisions per second",
+            "3m",
+            sample(a, 0),
+            sample(b, 0),
+            sample(other, 0),
+        ),
+        check(share, "3m"),
+        check("Worker health", "3m", sample(health, 0)),
+        check("In-flight requests by worker", "3m", sample(load, 0)),
+        # After a full window of failed scrapes, only the scrape status remains.
+        check("Prometheus scrape status", "4m", sample(up, 0)),
+        check("Routing decisions per second", "4m"),
+        check(share, "4m"),
+        check("Worker health", "4m"),
+        check("In-flight requests by worker", "4m"),
     ]
     case = {
         "interval": "10s",
