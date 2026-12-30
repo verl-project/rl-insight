@@ -1,0 +1,154 @@
+name: Nightly Ascend E2E
+
+# Nightly observability E2E across the Ascend training/inference stacks:
+#   - verl Qwen3-0.6B GRPO with vLLM rollout   -> verl_trainer_v1_with_vllm_engine
+#   - verl Qwen3-0.6B GRPO with SGLang rollout -> verl_trainer_v1_with_sglang_engine
+#   - uni-agent NPU mem_agent training (verl main_ppo) -> agent_loop_trajectory
+#   - Slime upstream Qwen2.5-0.5B NPU test      -> slime_training_with_sglang
+#   - verl-omni NPU GSPO tiny Qwen3-Omni smoke  -> verl_omni_trainer_v1_with_vllm_omni_engine
+#   - rl-insight quick-start demo workload      -> quick_start_demo
+#
+# Runner labels and container images are taken from each upstream project's CI:
+#   verl:       .github/workflows/nightly_ascend.yml
+#   check_agent_loop_trajectory:  .github/workflows/ci-npu.yml
+#   check_slime_training_with_sglang:      .gitcode/workflows/pr-pipeline-slime-ascend.yml (ST_IMAGE_MAIN)
+#   check_verl_omni_trainer_v1_with_vllm_omni_engine:  .github/workflows/npu_smoke.yml
+#
+# Workload switches are passed as CLI/Hydra arguments; only upstream
+# integrations that require process environment (uni-agent/verl-omni) set
+# RL_INSIGHT_SERVER_URL inside their own case command/script.
+
+on:
+  schedule:
+    # 20:00 UTC = 04:00 Asia/Shanghai, after verl's 17/18/19 UTC nightly slots.
+    - cron: "0 20 * * *"
+  # TEMPORARY: run on pull requests while the self-hosted runners are being
+  # configured; remove before merging the final nightly-only version.
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      case:
+        description: "Case to run"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - verl_vllm
+          - verl_sglang
+          - uni_agent
+          - slime
+          - verl_omni
+          - quick_start_demo
+      verl_ref:
+        description: "verl git ref for verl cases"
+        required: false
+        default: "main"
+        type: string
+      steps:
+        description: "Training steps for verl cases"
+        required: false
+        default: "12"
+        type: string
+
+concurrency:
+  group: nightly-ascend-e2e
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check_verl_trainer_v1_with_vllm_engine:
+    if: >-
+      (github.repository_owner == 'verl-project' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') &&
+      (inputs.case == '' || inputs.case == 'all' || inputs.case == 'verl_vllm')
+    uses: ./.github/workflows/ascend_e2e_case.yml
+    with:
+      case_name: verl_vllm
+      runner: linux-aarch64-a3-800i-16
+      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/verl/verl:latest-vllm-a3-ubuntu
+      shm_size: "160g"
+      timeout_minutes: 240
+      steps: ${{ inputs.steps || '12' }}
+      verl_ref: ${{ inputs.verl_ref || 'main' }}
+      project: rl-insight-verl-ascend
+      experiment_prefix: verl_ascend_qwen3_0_6b_vllm_ci_${{ github.run_id }}_${{ github.run_attempt }}
+
+  check_verl_trainer_v1_with_sglang_engine:
+    if: >-
+      (github.repository_owner == 'verl-project' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') &&
+      (inputs.case == '' || inputs.case == 'all' || inputs.case == 'verl_sglang')
+    uses: ./.github/workflows/ascend_e2e_case.yml
+    with:
+      case_name: verl_sglang
+      runner: linux-aarch64-a3-800i-8
+      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/verl/verl:latest-sglang-a3-ubuntu
+      shm_size: "16g"
+      timeout_minutes: 240
+      steps: ${{ inputs.steps || '12' }}
+      verl_ref: ${{ inputs.verl_ref || 'main' }}
+      project: rl-insight-verl-ascend
+      experiment_prefix: verl_ascend_qwen3_0_6b_sglang_ci_${{ github.run_id }}_${{ github.run_attempt }}
+
+  check_agent_loop_trajectory:
+    if: >-
+      (github.repository_owner == 'verl-project' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') &&
+      (inputs.case == '' || inputs.case == 'all' || inputs.case == 'uni_agent')
+    uses: ./.github/workflows/ascend_e2e_case.yml
+    with:
+      case_name: uni_agent
+      runner: linux-aarch64-a2-8
+      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/verl/verl:latest-vllm-910b-ubuntu
+      shm_size: "16g"
+      timeout_minutes: 240
+      project: uni_agent_ascend
+      experiment_prefix: mem_agent_qwen3_0_6b_ci_${{ github.run_id }}_${{ github.run_attempt }}
+
+  check_slime_training_with_sglang:
+    if: >-
+      (github.repository_owner == 'verl-project' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') &&
+      (inputs.case == '' || inputs.case == 'all' || inputs.case == 'slime')
+    uses: ./.github/workflows/ascend_e2e_case.yml
+    with:
+      case_name: slime
+      # slime-ascend's own CI runs on GitCode with label [self-hosted, slime_ascend, npu=8];
+      # on GitHub we reuse the A3 8-NPU runner pool that can run its A3 arm64 image.
+      runner: linux-aarch64-a3-800i-8
+      image: swr.cn-north-4.myhuaweicloud.com/mindspeed/pr-slime-ascend:main-latest
+      shm_size: "16g"
+      timeout_minutes: 300
+      project: slime
+      experiment_prefix: verl_ascend_slime_qwen2_5_0_5b_ci_${{ github.run_id }}_${{ github.run_attempt }}
+
+  check_verl_omni_trainer_v1_with_vllm_omni_engine:
+    if: >-
+      (github.repository_owner == 'verl-project' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') &&
+      (inputs.case == '' || inputs.case == 'all' || inputs.case == 'verl_omni')
+    uses: ./.github/workflows/ascend_e2e_case.yml
+    with:
+      case_name: verl_omni
+      runner: linux-aarch64-a2-8
+      image: swr.cn-north-4.myhuaweicloud.com/mindspeed/pr-verl-omni-a2:v010-vllm030-omni030
+      shm_size: "16g"
+      timeout_minutes: 300
+      steps: ${{ inputs.steps || '2' }}
+      project: rl-insight-verl-omni-ascend
+      experiment_prefix: verl_omni_gspo_qwen3_omni_ci_${{ github.run_id }}_${{ github.run_attempt }}
+
+  check_quick_start_demo:
+    if: >-
+      (github.repository_owner == 'verl-project' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') &&
+      (inputs.case == '' || inputs.case == 'all' || inputs.case == 'quick_start_demo')
+    uses: ./.github/workflows/ascend_e2e_case.yml
+    with:
+      case_name: quick_start_demo
+      runner: linux-aarch64-a3-800i-8
+      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/verl/verl:latest-vllm-a3-ubuntu
+      shm_size: "16g"
+      timeout_minutes: 30
+      steps: ${{ inputs.steps || '12' }}
+      project: quick_start_demo
+      experiment_prefix: quick_start_demo_ci_${{ github.run_id }}_${{ github.run_attempt }}

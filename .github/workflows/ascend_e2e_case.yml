@@ -1,0 +1,572 @@
+name: Ascend E2E Case
+
+# Reusable single-case runner for Nightly Ascend E2E.  It intentionally keeps
+# no workload scripts of its own: each case runs the upstream project's own
+# image, checkout, and launch script/test, adding only the rl-insight switches.
+
+on:
+  workflow_call:
+    inputs:
+      case_name:
+        required: true
+        type: string
+      runner:
+        required: true
+        type: string
+      image:
+        required: true
+        type: string
+      shm_size:
+        required: false
+        default: "16g"
+        type: string
+      timeout_minutes:
+        required: false
+        default: 240
+        type: number
+      steps:
+        required: false
+        default: "12"
+        type: string
+      verl_ref:
+        required: false
+        default: "main"
+        type: string
+      project:
+        required: true
+        type: string
+      experiment_prefix:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  run-case:
+    name: ${{ inputs.case_name }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    container:
+      image: ${{ inputs.image }}
+      options: --shm-size ${{ inputs.shm_size }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      CASE_NAME: ${{ inputs.case_name }}
+      PROJECT: ${{ inputs.project }}
+      EXPERIMENT_PREFIX: ${{ inputs.experiment_prefix }}
+      STEPS: ${{ inputs.steps }}
+      DATA_DIR: ${{ github.workspace }}/.rl-insight-data
+      REPORT: ${{ github.workspace }}/verification-report.txt
+      HF_ENDPOINT: https://hf-mirror.com
+      HF_HUB_ENABLE_HF_TRANSFER: "0"
+      TRANSFORMERS_VERBOSITY: error
+    steps:
+      - name: Checkout rl-insight
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout verl (verl cases)
+        if: inputs.case_name == 'verl_vllm' || inputs.case_name == 'verl_sglang'
+        uses: actions/checkout@v4
+        with:
+          repository: verl-project/verl
+          ref: ${{ inputs.verl_ref }}
+          path: verl-src
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Checkout uni-agent with pinned verl submodule
+        if: inputs.case_name == 'uni_agent'
+        uses: actions/checkout@v4
+        with:
+          repository: verl-project/uni-agent
+          ref: main
+          path: uni-agent-src
+          submodules: recursive
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Checkout verl-omni
+        if: inputs.case_name == 'verl_omni'
+        uses: actions/checkout@v4
+        with:
+          repository: verl-project/verl-omni
+          ref: main
+          path: verl-omni-src
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Checkout slime-ascend for the rl-insight adapter patch
+        if: inputs.case_name == 'slime'
+        run: |
+          git clone --depth 1 https://gitcode.com/Ascend/slime-ascend.git slime-ascend-src
+          git -C slime-ascend-src rev-parse HEAD
+
+      - name: Check environment
+        run: |
+          uname -m
+          npu-smi info || true
+          python3 --version
+          python3 -m pip --version
+          case "${CASE_NAME}" in
+            verl_vllm|verl_sglang)
+              cd verl-src
+              echo "verl commit: $(git rev-parse HEAD)"
+              ;;
+            uni_agent)
+              cd uni-agent-src
+              echo "uni-agent commit: $(git rev-parse HEAD)"
+              git submodule status
+              echo "verl submodule commit: $(git -C verl rev-parse HEAD)"
+              ;;
+            slime)
+              echo "slime-ascend commit: $(git -C /workspace/slime-ascend rev-parse HEAD 2>/dev/null || echo unknown)"
+              echo "slime-ascend patch repo commit: $(git -C slime-ascend-src rev-parse HEAD)"
+              python3 -c "import slime; print('slime module:', slime.__file__)" || true
+              ;;
+            verl_omni)
+              cd verl-omni-src
+              echo "verl-omni commit: $(git rev-parse HEAD)"
+              echo "verl pin: $(cat .github/verl_pin.txt)"
+              ;;
+            quick_start_demo)
+              echo "rl-insight quick-start demo workload (no upstream training checkout)"
+              ;;
+          esac
+
+      - name: Install rl-insight package without upgrading image dependencies
+        run: |
+          python3 -m pip install --no-deps -e .
+          python3 - <<'PY'
+          import importlib
+          import subprocess
+          import sys
+          from importlib.metadata import version
+
+          from packaging.version import Version
+
+          checks = {
+              "ray": "ray",
+              "omegaconf": "omegaconf",
+              "fastapi": "fastapi",
+              "uvicorn": "uvicorn",
+              "requests": "requests",
+              "packaging": "packaging",
+              "prometheus_client": "prometheus_client>=0.23.1",
+              "opentelemetry.sdk": "opentelemetry-sdk",
+              "opentelemetry.exporter.otlp.proto.http.trace_exporter": "opentelemetry-exporter-otlp-proto-http",
+              "pyarrow": "pyarrow",
+              "datasets": "datasets",
+              "tqdm": "tqdm",
+              "yaml": "pyyaml",
+              "psutil": "psutil",
+          }
+          missing = []
+          for module, package in checks.items():
+              try:
+                  importlib.import_module(module)
+              except Exception as exc:
+                  print(f"missing module {module}: {type(exc).__name__}: {exc}")
+                  missing.append(package)
+          try:
+              current = version("prometheus_client")
+              print("prometheus_client", current)
+              if Version(current) < Version("0.23.1"):
+                  missing.append("prometheus_client>=0.23.1")
+          except Exception as exc:
+              print("prometheus_client version check failed:", exc)
+          if missing:
+              packages = list(dict.fromkeys(missing))
+              print("Installing missing rl-insight dependencies:", packages)
+              subprocess.check_call([sys.executable, "-m", "pip", "install", *packages])
+          import rl_insight
+
+          print("rl_insight", rl_insight.__version__, rl_insight.__file__)
+          PY
+
+      - name: Install verl package (verl cases)
+        if: inputs.case_name == 'verl_vllm' || inputs.case_name == 'verl_sglang'
+        run: |
+          python3 -m pip install --no-deps -e ./verl-src
+          python3 -c "import verl; print('verl', getattr(verl, '__version__', 'unknown'), verl.__file__)"
+
+      - name: Prepare uni-agent environment (same as uni-agent ci-npu)
+        if: inputs.case_name == 'uni_agent'
+        run: |
+          python3 -m pip install --no-deps -e ./uni-agent-src/verl
+          python3 -m pip install "TransferQueue==0.1.12"
+          python3 -c "import verl; print('verl', getattr(verl, '__version__', 'unknown'), verl.__file__)"
+          ls -la /root/.cache/huggingface/hub/ | head -20
+          ls -la /root/.cache/modelscope/dataset/openai/gsm8k/ 2>/dev/null | head -10 || true
+
+      - name: Install pinned verl over image stack (verl-omni)
+        if: inputs.case_name == 'verl_omni'
+        working-directory: ${{ github.workspace }}/verl-omni-src
+        run: |
+          python3 -m pip install --no-deps --force-reinstall "verl @ git+https://github.com/verl-project/verl.git@$(cat .github/verl_pin.txt)"
+          python3 -m pip install "TransferQueue==0.1.12"
+
+      - name: Sync pinned verl-omni NPU stack onto base image
+        if: inputs.case_name == 'verl_omni'
+        working-directory: ${{ github.workspace }}/verl-omni-src
+        timeout-minutes: 150
+        run: |
+          bash tests/npu_smoke/sync_npu_stack.sh
+
+      - name: Give verl-omni job a writable home cache
+        if: inputs.case_name == 'verl_omni'
+        working-directory: ${{ github.workspace }}/verl-omni-src
+        run: |
+          JOB_HOME="$(mktemp -d "/tmp/verl-omni-home.XXXXXXXX")"
+          for entry in "${HOME}"/* "${HOME}"/.[!.]*; do
+            if [ -e "${entry}" ] && [ "$(basename "${entry}")" != .cache ]; then
+              ln -s "${entry}" "${JOB_HOME}/$(basename "${entry}")"
+            fi
+          done
+          python3 tests/npu_smoke/prepare_model_caches.py "${JOB_HOME}"
+          echo "HOME=${JOB_HOME}" >> "${GITHUB_ENV}"
+
+      - name: Check slime-ascend CI assets
+        if: inputs.case_name == 'slime'
+        run: |
+          test -d /workspace/slime-ascend/slime
+          for path in \
+            /home/slime-ascend_CI/slime-ascend/weights/Qwen2.5-0.5B-Instruct \
+            /home/slime-ascend_CI/slime-ascend/weights-MA/Qwen2.5-0.5B-Instruct_torch_dist \
+            /home/slime-ascend_CI/slime-ascend/datasets/dapo-math-17k/dapo-math-17k.jsonl; do
+            ls -ld "${path}"
+          done
+
+      - name: Install rl-insight server binaries (Prometheus, Tempo, Grafana)
+        timeout-minutes: 20
+        run: |
+          for attempt in 1 2 3; do
+            if rl-insight server install; then
+              break
+            fi
+            echo "rl-insight server install failed (attempt ${attempt}/3)"
+            if [ "${attempt}" = "3" ]; then
+              exit 1
+            fi
+            sleep 10
+          done
+          rl-insight --version
+          find ~/.rl-insight/services -maxdepth 2 -type d | sort || true
+
+      - name: Ensure npu-smi is available for verl/uni-agent IPC checks
+        if: inputs.case_name == 'verl_vllm' || inputs.case_name == 'verl_sglang' || inputs.case_name == 'uni_agent' || inputs.case_name == 'verl_omni'
+        run: |
+          if ! command -v npu-smi >/dev/null 2>&1; then
+            for candidate in /usr/local/sbin/npu-smi /usr/local/Ascend/driver/tools/npu-smi; do
+              if [ -x "${candidate}" ]; then
+                cp "${candidate}" /usr/local/bin/npu-smi
+                break
+              fi
+            done
+          fi
+          command -v npu-smi || echo "warning: npu-smi not found; vLLM IPC checks may fail"
+
+      - name: Start rl-insight server stack
+        run: |
+          rm -rf "${DATA_DIR}"
+          rl-insight server start --detach --log-dir "${DATA_DIR}"
+
+          wait_http() {
+            local name=$1 url=$2
+            for i in $(seq 1 90); do
+              if curl -sf "$url" > /dev/null 2>&1; then
+                echo "${name} is ready"
+                return 0
+              fi
+              echo "  waiting for ${name} (attempt ${i}/90)"
+              sleep 2
+            done
+            echo "${name} did not become ready: ${url}" >&2
+            return 1
+          }
+
+          wait_http "rl-insight server" http://127.0.0.1:18080/healthz
+          wait_http "Prometheus" http://127.0.0.1:9090/-/ready
+          wait_http "Tempo" http://127.0.0.1:3200/ready
+          wait_http "Grafana" http://127.0.0.1:3000/api/health
+
+      - name: Prepare Qwen3-0.6B weights link and GSM8K dataset (verl cases)
+        if: inputs.case_name == 'verl_vllm' || inputs.case_name == 'verl_sglang'
+        working-directory: ${{ github.workspace }}/verl-src
+        run: |
+          ln -sfn /root/.cache/modelscope/hub/models "${HOME}/models"
+          ls -l "${HOME}/models/Qwen/Qwen3-0.6B/config.json"
+          python3 examples/data_preprocess/gsm8k.py \
+            --local_dataset_path "${HOME}/.cache/modelscope/dataset/openai/gsm8k"
+          ls -lh "${HOME}/data/gsm8k/train.parquet" "${HOME}/data/gsm8k/test.parquet"
+
+      - name: Run upstream verl Qwen3-0.6B GRPO FSDP2+vLLM with rl-insight switches
+        if: inputs.case_name == 'verl_vllm'
+        working-directory: ${{ github.workspace }}/verl-src
+        run: |
+          ray stop --force || true
+          bash tests/special_npu/quick_start/run_qwen3_0_6b_fsdp2_vllm_ascend.sh \
+            trainer.logger='["console","rl_insight"]' \
+            actor_rollout_ref.rollout.disable_log_stats=False \
+            "+trainer.rl_insight.server.url=http://127.0.0.1:18080" \
+            "trainer.project_name=${PROJECT}" \
+            "trainer.experiment_name=${EXPERIMENT_PREFIX}" \
+            "trainer.total_training_steps=${STEPS}" \
+            trainer.save_freq=-1 \
+            trainer.test_freq=-1 \
+            trainer.n_gpus_per_node=16 \
+            actor_rollout_ref.actor.ppo_mini_batch_size=16 \
+            2>&1 | tee "${GITHUB_WORKSPACE}/train.log"
+
+      - name: Run upstream verl Qwen3-0.6B GRPO FSDP2+SGLang with rl-insight switches
+        if: inputs.case_name == 'verl_sglang'
+        working-directory: ${{ github.workspace }}/verl-src
+        run: |
+          ray stop --force || true
+          bash tests/special_npu/quick_start/run_qwen3_0_6b_fsdp2_sglang_ascend.sh \
+            trainer.logger='["console","rl_insight"]' \
+            actor_rollout_ref.rollout.disable_log_stats=False \
+            "+trainer.rl_insight.server.url=http://127.0.0.1:18080" \
+            "trainer.project_name=${PROJECT}" \
+            "trainer.experiment_name=${EXPERIMENT_PREFIX}" \
+            "trainer.total_training_steps=${STEPS}" \
+            trainer.save_freq=-1 \
+            trainer.test_freq=-1 \
+            trainer.n_gpus_per_node=8 \
+            actor_rollout_ref.actor.ppo_mini_batch_size=8 \
+            2>&1 | tee "${GITHUB_WORKSPACE}/train.log"
+
+      - name: Fix nvidia_resiliency_ext namespace version for uni-agent
+        if: inputs.case_name == 'uni_agent'
+        run: |
+          python3 - <<'PY'
+          import importlib.util
+          import pathlib
+
+          spec = importlib.util.find_spec("nvidia_resiliency_ext")
+          if spec and spec.origin is None:
+              init = pathlib.Path(spec.submodule_search_locations[0]) / "__init__.py"
+              if not init.exists():
+                  init.write_text('__version__ = "0.6.0"\n')
+                  print(f"wrote {init}")
+          PY
+
+      - name: Run standalone uni-agent NPU mem_agent training via verl with rl-insight switches
+        if: inputs.case_name == 'uni_agent'
+        working-directory: ${{ github.workspace }}/uni-agent-src
+        run: |
+          export RAY_AUTH_MODE=disabled
+          ray stop --force || true
+          bash "${GITHUB_WORKSPACE}/tests/monitor/ascend_nightly/run_uniagent_npu.sh" \
+            --uni-agent-dir "${GITHUB_WORKSPACE}/uni-agent-src" \
+            --server-url "http://127.0.0.1:18080" \
+            --project "${PROJECT}" \
+            --experiment "${EXPERIMENT_PREFIX}" \
+            --steps "${STEPS}" \
+            2>&1 | tee "${GITHUB_WORKSPACE}/train.log"
+
+      - name: Run upstream verl-omni NPU GSPO smoke with rl-insight switches
+        if: inputs.case_name == 'verl_omni'
+        working-directory: ${{ github.workspace }}/verl-omni-src
+        run: |
+          export RL_INSIGHT_SERVER_URL="http://127.0.0.1:18080"
+          export HF_DATASETS_CACHE="$(mktemp -d "${RUNNER_TEMP:-/tmp}/hf-datasets.XXXXXXXX")"
+          trap 'rm -rf -- "$HF_DATASETS_CACHE"' EXIT
+          bash tests/special_e2e/run_gspo_qwen3_omni_thinker_lora_v1_npu_smoke.sh \
+            trainer.logger='["console","rl_insight"]' \
+            actor_rollout_ref.rollout.disable_log_stats=False \
+            ++transfer_queue.metrics.enabled=True \
+            "trainer.project_name=${PROJECT}" \
+            "trainer.experiment_name=${EXPERIMENT_PREFIX}" \
+            "+trainer.rl_insight.server.url=http://127.0.0.1:18080" \
+            "trainer.total_training_steps=${STEPS}" \
+            2>&1 | tee "${GITHUB_WORKSPACE}/train.log"
+
+      - name: Run quick_start_demo workload
+        if: inputs.case_name == 'quick_start_demo'
+        run: |
+          python3 tests/monitor/ascend_nightly/run_quickstart_demo.py \
+            --server-url "http://127.0.0.1:18080" \
+            --project "${PROJECT}" \
+            --experiment "${EXPERIMENT_PREFIX}" \
+            --steps "${STEPS}" \
+            2>&1 | tee "${GITHUB_WORKSPACE}/train.log"
+
+      - name: Run upstream slime-ascend Qwen2.5-0.5B test with rl-insight switches
+        if: inputs.case_name == 'slime'
+        working-directory: /workspace/slime-ascend
+        run: |
+          set +u
+          source /usr/local/Ascend/ascend-toolkit/set_env.sh
+          source /usr/local/Ascend/nnal/atb/set_env.sh
+          set -u
+          export PYTHONPATH="/workspace/slime-ascend/slime:/workspace/mbridge:/workspace/Megatron-LM:/workspace/sglang/python:/workspace/Megatron-Bridge/src:/workspace/MegatronAdaptor:/workspace/TransformerEngineNPU${PYTHONPATH:+:${PYTHONPATH}}"
+          export ASCEND_RT_VISIBLE_DEVICES="${ASCEND_RT_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7}"
+          export HCCL_CONNECT_TIMEOUT="${HCCL_CONNECT_TIMEOUT:-3600}"
+          export HCCL_HOST_SOCKET_PORT_RANGE="${HCCL_HOST_SOCKET_PORT_RANGE:-auto}"
+          export HCCL_NPU_SOCKET_PORT_RANGE="${HCCL_NPU_SOCKET_PORT_RANGE:-auto}"
+          export HCCL_ENABLE_SL="${HCCL_ENABLE_SL:-1}"
+          export HCCL_SHM_SIZE="${HCCL_SHM_SIZE:-2147483648}"
+          export HCCL_POLLING_MODE="${HCCL_POLLING_MODE:-1}"
+          export HCCL_COMBINE_MODE="${HCCL_COMBINE_MODE:-1}"
+          export HCCL_ALGO_TYPE="${HCCL_ALGO_TYPE:-0}"
+          export HCCL_IF_IP="${HCCL_IF_IP:-127.0.0.1}"
+          export RL_INSIGHT_SERVER_URL="http://127.0.0.1:18080"
+          export RAY_AUTH_MODE=disabled
+          # The upstream test unconditionally pops these proxy variables.
+          export http_proxy="${http_proxy:-}" https_proxy="${https_proxy:-}" HTTP_PROXY="${HTTP_PROXY:-}" HTTPS_PROXY="${HTTPS_PROXY:-}"
+          # The registry image's preinstalled slime predates the optional
+          # rl-insight adapter feature patch; apply it from upstream main.
+          if ! git -C /workspace/slime-ascend/slime apply --reverse --check "${GITHUB_WORKSPACE}/slime-ascend-src/patches/features/rl-insight-adapter.patch" >/dev/null 2>&1; then
+            git -C /workspace/slime-ascend/slime apply "${GITHUB_WORKSPACE}/slime-ascend-src/patches/features/rl-insight-adapter.patch"
+          fi
+          python3 - <<'PY' 2>&1 | tee "${GITHUB_WORKSPACE}/train.log"
+          import os
+          import runpy
+
+          import slime.utils.external_utils.command_utils as U
+
+          # Add only the rl-insight switches to the upstream test's train args.
+          original_execute_train = U.execute_train
+
+          def execute_train_with_rl_insight(*args, **kwargs):
+              train_args = kwargs.get("train_args") or (args[0] if args else "")
+              switches = (
+                  # Two rollouts give Prometheus at least two scrapes of the
+                  # SGLang latency histograms, which the dashboard rate/increase
+                  # panels need.
+                  " --num-rollout 2"
+                  " --use-rl-insight"
+                  f" --rl-insight-project {os.environ['PROJECT']}"
+                  f" --rl-insight-experiment-name {os.environ['EXPERIMENT_PREFIX']}"
+              )
+              kwargs["train_args"] = str(train_args) + switches
+              extra_env = dict(kwargs.get("extra_env_vars") or {})
+              extra_env["RL_INSIGHT_SERVER_URL"] = os.environ["RL_INSIGHT_SERVER_URL"]
+              kwargs["extra_env_vars"] = extra_env
+              return original_execute_train(*args, **kwargs)
+
+          U.execute_train = execute_train_with_rl_insight
+          runpy.run_path(
+              "tests/tests_npu/nightly_CI/test_qwen2.5_0.5B_short_npu.py",
+              run_name="__main__",
+          )
+          PY
+
+      - name: Verify rl-insight data online (Prometheus, Tempo, Grafana)
+        run: |
+          python3 tests/monitor/ascend_nightly/verify_e2e.py online \
+            --case "${CASE_NAME}" \
+            --project "${PROJECT}" \
+            --experiment-prefix "${EXPERIMENT_PREFIX}" \
+            --report "${REPORT}"
+
+      - name: Stop stack and verify data persisted to disk
+        run: |
+          rl-insight server stop
+          sleep 5
+
+          # Tempo keeps fresh traces in its WAL until replay/flush. Restart the
+          # same data directory once and wait for a flushed parquet block so the
+          # offline reader (the same reader as `rl-insight server status`) can
+          # see the Tempo data on disk.
+          rl-insight server start --detach --log-dir "${DATA_DIR}"
+          wait_http() {
+            local name=$1 url=$2
+            for i in $(seq 1 90); do
+              if curl -sf "$url" > /dev/null 2>&1; then
+                echo "${name} is ready"
+                return 0
+              fi
+              echo "  waiting for ${name} (attempt ${i}/90)"
+              sleep 2
+            done
+            echo "${name} did not become ready: ${url}" >&2
+            return 1
+          }
+          wait_http "rl-insight server (flush restart)" http://127.0.0.1:18080/healthz
+          wait_http "Tempo (flush restart)" http://127.0.0.1:3200/ready
+          for i in $(seq 1 60); do
+            if find "${DATA_DIR}/tempo" -name data.parquet -print -quit | grep -q .; then
+              echo "Tempo flushed a parquet block"
+              break
+            fi
+            if [ "${i}" = "60" ]; then
+              echo "Tempo did not flush a parquet block under ${DATA_DIR}/tempo" >&2
+              exit 1
+            fi
+            sleep 2
+          done
+          rl-insight server stop
+          sleep 5
+          rl-insight server status --log-dir "${DATA_DIR}" \
+            | tee persisted-status.txt
+          python3 tests/monitor/ascend_nightly/verify_e2e.py persisted \
+            --case "${CASE_NAME}" \
+            --project "${PROJECT}" \
+            --experiment-prefix "${EXPERIMENT_PREFIX}" \
+            --data-dir "${DATA_DIR}" \
+            --report "${REPORT}"
+
+      - name: Restart from a copied data directory and verify historical data
+        run: |
+          cp -a "${DATA_DIR}" "${DATA_DIR}-restored"
+          rl-insight server start --detach --log-dir "${DATA_DIR}-restored"
+
+          wait_http() {
+            local name=$1 url=$2
+            for i in $(seq 1 90); do
+              if curl -sf "$url" > /dev/null 2>&1; then
+                echo "${name} is ready"
+                return 0
+              fi
+              echo "  waiting for ${name} (attempt ${i}/90)"
+              sleep 2
+            done
+            echo "${name} did not become ready: ${url}" >&2
+            return 1
+          }
+
+          wait_http "rl-insight server (restored)" http://127.0.0.1:18080/healthz
+          wait_http "Prometheus (restored)" http://127.0.0.1:9090/-/ready
+          wait_http "Tempo (restored)" http://127.0.0.1:3200/ready
+          wait_http "Grafana (restored)" http://127.0.0.1:3000/api/health
+
+          python3 tests/monitor/ascend_nightly/verify_e2e.py online \
+            --case "${CASE_NAME}" \
+            --project "${PROJECT}" \
+            --experiment-prefix "${EXPERIMENT_PREFIX}" \
+            --report "${REPORT}"
+
+          rl-insight server stop
+
+      - name: Archive verification evidence
+        if: always()
+        run: |
+          if [ -d "${DATA_DIR}" ]; then
+            tar -czf "rl-insight-data-${CASE_NAME}.tar.gz" -C "${GITHUB_WORKSPACE}" .rl-insight-data
+          fi
+          ls -la "${REPORT}" train.log persisted-status.txt rl-insight-data-*.tar.gz 2>/dev/null || true
+
+      - name: Upload verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rl-insight-ascend-${{ inputs.case_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            verification-report.txt
+            train.log
+            persisted-status.txt
+            rl-insight-data-*.tar.gz
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Stop services and Ray
+        if: always()
+        run: |
+          rl-insight server stop || true
+          ray stop --force || true

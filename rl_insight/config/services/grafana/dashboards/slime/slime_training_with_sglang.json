@@ -1817,7 +1817,7 @@
                       },
                       "spec": {
                         "limit": 100000,
-                        "query": "{resource.service.name = \"rl_insight_monitor\" && span.\"monitor.trace_segment\" = \"metric_log\" && span.project =~ `^${project:regex}$` && span.experiment_name =~ `^${experiment_name:regex}$` && span.\"metric.name\" =~ `^((rollout_truncated_ratio))$` && span.global_step != nil && span.\"metric.value\" != nil} | select(span.project, span.experiment_name, span.role, span.rank, span.\"metric.name\", span.global_step, span.\"metric.value\")",
+                        "query": "{resource.service.name = \"rl_insight_monitor\" && span.\"monitor.trace_segment\" = \"metric_log\" && span.project =~ `^${project:regex}$` && span.experiment_name =~ `^${experiment_name:regex}$` && span.\"metric.name\" =~ `^((rollout_truncated)|(rollout_truncated_ratio))$` && span.global_step != nil && span.\"metric.value\" != nil} | select(span.project, span.experiment_name, span.role, span.rank, span.\"metric.name\", span.global_step, span.\"metric.value\")",
                         "queryType": "traceql",
                         "serviceMapUseNativeHistograms": false,
                         "spss": 100,

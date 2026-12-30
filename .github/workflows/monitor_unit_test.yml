@@ -20,6 +20,8 @@ on:
       - "rl_insight/utils/**"
       - "tests/monitor/ut/**"
       - "tests/monitor/e2e/**"
+      - "tests/monitor/ascend_nightly/**"
+      - ".github/workflows/nightly_ascend_e2e.yml"
       - ".github/workflows/monitor_unit_test.yml"
 
 concurrency:
