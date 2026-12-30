@@ -1,0 +1,10 @@
+# Use the router's Prometheus metrics address as seen from the RL-Insight server.
+# Replace the project and experiment below for a dedicated router.
+jobs:
+  - job_name: rl-vllm-router-lab
+    targets:
+      - target: "127.0.0.1:29000"
+        labels:
+          router_source: "vllm_router"
+          project: "router_lab"
+          experiment_name: "p2c_dual"

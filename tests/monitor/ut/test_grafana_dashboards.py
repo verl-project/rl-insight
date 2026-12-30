@@ -18,7 +18,10 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
+from string import Template
 from typing import Any
 
 import pytest
@@ -276,6 +279,123 @@ def _dashboard_panels(dashboard: dict) -> list[dict]:
     ]
 
 
+_RECIPE_ROUTER_DASHBOARD = (
+    _RECIPE_DASHBOARDS / "vllm_router" / "vllm_router_decisions.json"
+)
+_ROUTER_TARGETS = _RECIPE_DASHBOARDS.parent / "config" / "vllm_router_targets.yaml"
+
+
+def _router_queries(dashboard: dict) -> dict[str, str]:
+    queries = {}
+    for panel in _dashboard_panels(dashboard):
+        (expr,) = _panel_expressions(panel)
+        queries[panel["title"]] = expr
+    return queries
+
+
+def test_router_dashboard_scopes_queries_to_one_target() -> None:
+    """A worker slot is local to one router and may be reused."""
+    dashboard = json.loads(_RECIPE_ROUTER_DASHBOARD.read_text(encoding="utf-8"))
+    variables = {v["spec"]["name"]: v["spec"] for v in dashboard["spec"]["variables"]}
+    job = yaml.safe_load(_ROUTER_TARGETS.read_text(encoding="utf-8"))["jobs"][0]
+    target = job["targets"][0]
+    assert job["job_name"] and target["target"]
+    labels = target["labels"]
+    assert labels["project"] and labels["experiment_name"]
+    assert labels["router_source"] == "vllm_router"
+
+    queries = _router_queries(dashboard)
+    for name in ("project", "experiment_name", "job", "instance"):
+        assert not variables[name]["multi"]
+        assert not variables[name]["includeAll"]
+        assert 'up{router_source="vllm_router"' in variables[name]["definition"]
+        for expr in queries.values():
+            assert 'router_source="vllm_router"' in expr
+            assert f'{name}="${name}"' in expr
+
+    share = queries["Share of recorded decisions"]
+    for expr in (queries["Routing decisions per second"], share):
+        assert "rate(vllm_router_policy_decisions_total" in expr
+        assert "by (job, instance, policy, worker)" in expr
+    assert "on (job, instance, policy) group_left" in share
+    assert "> 0" in share
+    assert queries["In-flight requests by worker"].startswith(
+        "vllm_router_worker_load{"
+    )
+    assert queries["Worker health"].startswith("vllm_router_worker_health{")
+    assert queries["Prometheus scrape status"].startswith("up{")
+
+
+@pytest.mark.skipif(shutil.which("promtool") is None, reason="promtool is not on PATH")
+def test_router_dashboard_promql(tmp_path: Path) -> None:
+    """Evaluate the actual panel queries against synthetic 10-second scrapes."""
+    dashboard = json.loads(_RECIPE_ROUTER_DASHBOARD.read_text(encoding="utf-8"))
+    queries = _router_queries(dashboard)
+    scope = dict(project="p", experiment_name="e", job="router", instance="r1")
+
+    def series(metric, **labels):
+        tags = {**scope, "router_source": "vllm_router", **labels}
+        return metric + "{" + ",".join(f'{k}="{v}"' for k, v in tags.items()) + "}"
+
+    def sample(labels, value):
+        return {"labels": labels, "value": value}
+
+    def check(title, time, *samples):
+        expr = Template(queries[title]).substitute(scope, __rate_interval="1m")
+        return {"expr": expr, "eval_time": time, "exp_samples": list(samples)}
+
+    # Swap rates after one minute, then stop recording selections after two.
+    counter = "vllm_router_policy_decisions_total"
+    up = series("up")
+    health = series("vllm_router_worker_health", worker="a")
+    load = series("vllm_router_worker_load", worker="b")
+    inputs = {
+        series(counter, policy="power_of_two", worker="a"): "0+40x6 250+10x5 300+0x5",
+        series(counter, policy="power_of_two", worker="b"): "0+10x6 100+40x5 300+0x5",
+        series(counter, policy="random", worker="a"): "0+10x12 120+0x5",
+        up: "1+0x12 0+0x5",
+        health: "0+0x12 stale",
+        load: "2+0x12 stale",
+    }
+    for key in scope:
+        outside = series(counter, policy="power_of_two", worker="a", **{key: "other"})
+        inputs[outside] = "0+100x18"
+
+    target = 'job="router",instance="r1"'
+    a = "{" + target + ',policy="power_of_two",worker="a"}'
+    b = "{" + target + ',policy="power_of_two",worker="b"}'
+    other = "{" + target + ',policy="random",worker="a"}'
+    share = "Share of recorded decisions"
+    checks = [
+        check(
+            "Routing decisions per second",
+            "1m",
+            sample(a, 4),
+            sample(b, 1),
+            sample(other, 1),
+        ),
+        check(share, "1m", sample(a, 0.8), sample(b, 0.2), sample(other, 1)),
+        check(share, "2m", sample(a, 0.2), sample(b, 0.8), sample(other, 1)),
+        check(share, "3m"),
+        check("Prometheus scrape status", "1m", sample(up, 1)),
+        check("Worker health", "1m", sample(health, 0)),
+        check("In-flight requests by worker", "1m", sample(load, 2)),
+        check("Prometheus scrape status", "3m", sample(up, 0)),
+        check("Worker health", "3m"),
+    ]
+    case = {
+        "interval": "10s",
+        "input_series": [{"series": k, "values": v} for k, v in inputs.items()],
+        "promql_expr_test": checks,
+    }
+    path = tmp_path / "router.test.yml"
+    path.write_text(yaml.safe_dump({"tests": [case]}), encoding="utf-8")
+    result = subprocess.run(
+        ["promtool", "test", "rules", str(path)], capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def _layout_variables(layout: object) -> list[dict]:
     """Collect variables declared on rows or tabs in a layout subtree."""
     if not isinstance(layout, dict):
@@ -441,6 +561,8 @@ def test_recipe_dashboard_should_stage_beside_the_bundled_dashboards(
     assert json.loads(recipe_dashboard.read_text(encoding="utf-8")) == json.loads(
         _RECIPE_SGLANG_DASHBOARD.read_text(encoding="utf-8")
     )
+    router = staged / "vllm_router" / "vllm_router_decisions.json"
+    assert router.read_bytes() == _RECIPE_ROUTER_DASHBOARD.read_bytes()
     for bundled in _bundled_dashboard_files():
         relative = bundled.relative_to(_BUNDLED_DASHBOARDS)
         assert (staged / relative).is_file(), f"{relative} did not survive staging"
