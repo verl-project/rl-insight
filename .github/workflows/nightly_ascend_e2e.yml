@@ -60,7 +60,7 @@ on:
         type: string
 
 concurrency:
-  group: nightly-ascend-e2e
+  group: nightly-ascend-e2e-${{ github.run_id }}
   cancel-in-progress: false
 
 permissions:
@@ -106,8 +106,8 @@ jobs:
     uses: ./.github/workflows/ascend_e2e_case.yml
     with:
       case_name: uni_agent
-      runner: linux-aarch64-a2-8
-      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/verl/verl:latest-vllm-910b-ubuntu
+      runner: linux-aarch64-a3-800i-8
+      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/verl/verl:latest-vllm-a3-ubuntu
       shm_size: "16g"
       timeout_minutes: 240
       project: uni_agent_ascend
@@ -136,7 +136,7 @@ jobs:
     uses: ./.github/workflows/ascend_e2e_case.yml
     with:
       case_name: verl_omni
-      runner: linux-aarch64-a2-8
+      runner: linux-aarch64-a3-800i-8
       image: swr.cn-north-4.myhuaweicloud.com/mindspeed/pr-verl-omni-a2:v010-vllm030-omni030
       shm_size: "16g"
       timeout_minutes: 300
