@@ -13,6 +13,10 @@ on:
       - "rl_insight/api.py"
       - "rl_insight/__init__.py"
       - "rl_insight/server/**"
+      - "rl_insight/mcp/**"
+      - "rl_insight/query/**"
+      - "rl_insight/cli.py"
+      - "rl_insight/config/config.yaml"
       - "pyproject.toml"
       - "rl_insight/client/**"
       - "rl_insight/collector/**"
@@ -47,7 +51,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install monitor test dependencies
-        run: pip install -e ".[test]"
+        run: pip install -e ".[test,mcp]"
 
       - name: Run monitor unit tests
         run: pytest -s -x tests/monitor/ut tests/monitor/e2e

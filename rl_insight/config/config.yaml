@@ -13,6 +13,11 @@ server:
   enable: true
   port: 18080
 
+# Optional local read-only MCP adapter (requires rl-insight[mcp]).
+mcp:
+  enable: false
+  port: 18081
+
 prometheus:
   binary_path: ""
   enable: true

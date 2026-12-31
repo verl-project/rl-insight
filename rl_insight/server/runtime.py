@@ -31,6 +31,7 @@ import time
 from collections.abc import Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +78,7 @@ class StartedService:
     process: subprocess.Popen[Any]
     command: list[str]
     log_file: Path
+    created_at: float | None = None
 
 
 @dataclass
@@ -324,16 +326,19 @@ class LocalServiceRuntime:
                         f"{name} exited during startup with code {return_code}. "
                         f"See log: {log_file}"
                     )
+            optional = _start_mcp(self.conf, log_dir)
+            if optional:
+                started.append(optional)
+            stack = StartedStack(
+                services=started,
+                state_file=self.state_file,
+                install_root=self.install_root,
+            )
+            _write_state(stack, self.conf)
         except BaseException:
             stop_started_services(started)
             raise
 
-        stack = StartedStack(
-            services=started,
-            state_file=self.state_file,
-            install_root=self.install_root,
-        )
-        _write_state(stack, self.conf)
         if detach:
             return stack
         if attach_logs:
@@ -352,9 +357,16 @@ class LocalServiceRuntime:
             while True:
                 if attach_logs:
                     tailer.poll()
-                for service in stack.services:
+                for service in stack.services.copy():
                     return_code = service.process.poll()
                     if return_code is not None:
+                        if service.name == "mcp":
+                            print(
+                                f"Warning: MCP exited with code {return_code}. Monitoring continues.",
+                                file=sys.stderr,
+                            )
+                            stack.services.remove(service)
+                            continue
                         print(
                             f"{service.name} exited with code {return_code}; stopping stack.",
                             file=sys.stderr,
@@ -378,6 +390,7 @@ class LocalServiceRuntime:
             return 0, []
 
         stopped: list[dict[str, Any]] = []
+        pending: list[dict[str, Any]] = []
         for service in services:
             pid = int(service.get("pid", 0) or 0)
             name = str(service.get("name", "unknown"))
@@ -387,9 +400,52 @@ class LocalServiceRuntime:
             if not is_process_running(pid):
                 stopped.append({"name": name, "pid": pid, "status": "already stopped"})
                 continue
-            _terminate_pid(pid)
+            if name == "mcp":
+                process = _owned_mcp(service)
+                if process is None:
+                    stopped.append(
+                        {
+                            "name": name,
+                            "pid": pid,
+                            "status": "ownership unverified, skipped",
+                        }
+                    )
+                    continue
+                try:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=8)
+                    except psutil.TimeoutExpired:
+                        # A PID may have been recycled or the process may have exec'd.
+                        if _owned_mcp(service) is None:
+                            raise RuntimeError(
+                                "MCP ownership no longer verified"
+                            ) from None
+                        process.kill()
+                        process.wait(timeout=2)
+                except psutil.NoSuchProcess:
+                    pass
+                except (psutil.Error, RuntimeError) as exc:
+                    pending.append(service)
+                    print(f"Warning: failed to stop MCP: {exc}", file=sys.stderr)
+                    stopped.append({"name": name, "pid": pid, "status": "stop failed"})
+                    continue
+            else:
+                _terminate_pid(pid)
             stopped.append({"name": name, "pid": pid, "status": "stopped"})
 
+        if pending:
+            # Never retry a stop against the PIDs of already stopped backends.
+            state["services"] = list(reversed(pending))
+            temporary = self.state_file.with_name(
+                f".{self.state_file.name}.{os.getpid()}.tmp"
+            )
+            try:
+                temporary.write_text(json.dumps(state, indent=2), encoding="utf-8")
+                os.replace(temporary, self.state_file)
+            finally:
+                temporary.unlink(missing_ok=True)
+            return 1, list(reversed(stopped))
         _remove_state(self.state_file)
         return 0, list(reversed(stopped))
 
@@ -448,13 +504,104 @@ def _server_command(conf: DictConfig, runtime_files: RuntimeFiles) -> list[str]:
     ]
 
 
+def _start_mcp(conf: DictConfig, log_dir: Path) -> StartedService | None:
+    """Launch only after backend port assignment. MCP is never required for monitoring."""
+    process = None
+    ready = False
+    log_file = log_dir / "mcp.log"
+    try:
+        if OmegaConf.select(conf, "mcp.enable", default=False) is not True:
+            return None
+        if find_spec("mcp") is None:
+            raise RuntimeError('install "rl-insight[mcp]" first')
+        if not (conf.prometheus.enable and conf.tempo.enable):
+            raise ValueError("managed MCP requires both Prometheus and Tempo")
+        port = int(OmegaConf.select(conf, "mcp.port", default=18081))
+        if not 1 <= port <= 65535:
+            raise ValueError("mcp.port must be in 1–65535")
+        command = [
+            sys.executable,
+            "-m",
+            "rl_insight.cli",
+            "mcp",
+            "--port",
+            str(port),
+            "--prom-url",
+            f"http://127.0.0.1:{int(conf.prometheus.prometheus_port)}",
+            "--tempo-url",
+            f"http://127.0.0.1:{int(conf.tempo.query_port)}",
+        ]
+        process = _spawn_service("mcp", command, log_file)
+        child = psutil.Process(process.pid)
+        # psutil renamed connections() in 6.0.
+        connections = getattr(child, "net_connections", None) or child.connections
+        deadline = time.monotonic() + 10
+        while process.poll() is None:
+            # Verify this child owns the listener, even if another MCP already uses the port.
+            if any(
+                c.status == psutil.CONN_LISTEN and c.laddr.port == port
+                for c in connections(kind="tcp")
+            ):
+                service = StartedService(
+                    "mcp", process, command, log_file, child.create_time()
+                )
+                ready = True
+                return service
+            if time.monotonic() >= deadline:
+                raise RuntimeError("timed out waiting for listener")
+            time.sleep(0.1)
+        raise RuntimeError(f"exited with code {process.returncode}")
+    except Exception as exc:
+        print(
+            f"Warning: MCP startup failed: {exc}. Monitoring continues. See {log_file}",
+            file=sys.stderr,
+        )
+    finally:
+        if process is not None and not ready:
+            try:
+                _terminate_process(process)
+            except (OSError, subprocess.SubprocessError, RuntimeError) as error:
+                print(f"Warning: MCP cleanup failed: {error}", file=sys.stderr)
+    return None
+
+
+def _owned_mcp(service: dict[str, Any]) -> psutil.Process | None:
+    """Refuse stale PIDs and commands that differ from the recorded child."""
+    try:
+        child = psutil.Process(service["pid"])
+        command = service["command"]
+        if (
+            child.create_time() == service["created_at"]
+            and command[1:4] == ["-m", "rl_insight.cli", "mcp"]
+            and child.cmdline()[1:] == command[1:]
+        ):
+            return child
+    except (psutil.Error, KeyError, TypeError, ValueError):
+        pass
+    return None
+
+
+def managed_mcp_status(conf: DictConfig) -> str | None:
+    for service in _read_state(_state_file_from_config(conf)).get("services", []):
+        if service.get("name") == "mcp":
+            if _owned_mcp(service) is not None:
+                return f"Managed MCP running (PID {service['pid']}) at http://127.0.0.1:{service['command'][5]}/mcp"
+            return "Managed MCP stopped or ownership unverified"
+    return "Managed MCP not running" if OmegaConf.select(conf, "mcp.enable") else None
+
+
 def load_active_state(state_file: Path) -> dict[str, Any] | None:
     """Return state only when at least one recorded process is still running."""
     state = _read_state(state_file)
     if not state:
         return None
     services = state.get("services", [])
-    if any(is_process_running(int(service.get("pid", 0) or 0)) for service in services):
+    if any(
+        _owned_mcp(service) is not None
+        if service.get("name") == "mcp"
+        else is_process_running(int(service.get("pid", 0) or 0))
+        for service in services
+    ):
         return state
     _remove_state(state_file)
     return None
@@ -498,6 +645,7 @@ def _write_state(stack: StartedStack, conf: DictConfig) -> None:
                 "pid": service.process.pid,
                 "command": service.command,
                 "log_file": str(service.log_file),
+                **({"created_at": service.created_at} if service.name == "mcp" else {}),
             }
             for service in stack.services
         ],

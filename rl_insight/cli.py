@@ -18,14 +18,14 @@ from __future__ import annotations
 
 import argparse
 import logging
-from collections.abc import Sequence
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 from . import __version__
-from .server.commands import ServerCommands
-from .utils.constants import MonitorPaths
+from .mcp.cli import add_mcp_parser
+from .query.cli import add_config_arg, add_query_parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -56,6 +56,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     subparsers = parser.add_subparsers(dest="command", required=True)
     _add_server_parser(subparsers)
+    add_query_parser(subparsers)
+    add_mcp_parser(subparsers)
     return parser
 
 
@@ -66,13 +68,21 @@ def _log_dir_parser() -> argparse.ArgumentParser:
         "--log-dir",
         type=Path,
         default=None,
-        help="Directory containing persisted RL-Insight data; defaults to ~/.rl-insight/data.",
+        help="Override server.data_dir for persisted data (default: ~/.rl-insight/data).",
     )
     return parser
 
 
 def _add_server_parser(subparsers: argparse._SubParsersAction) -> None:
-    commands = ServerCommands()
+    def server_command(name: str):
+        def dispatch(args: argparse.Namespace) -> int:
+            from .server.commands import ServerCommands
+
+            return getattr(ServerCommands(), name)(args)
+
+        dispatch.__name__ = name
+        return dispatch
+
     server = subparsers.add_parser(
         "server",
         help="Install and manage the RL-Insight server stack.",
@@ -83,7 +93,7 @@ def _add_server_parser(subparsers: argparse._SubParsersAction) -> None:
         "install",
         help="Download missing Prometheus, Tempo, and Grafana binaries.",
     )
-    _add_common_config_args(install)
+    add_config_arg(install)
     install.add_argument(
         "--install-dir",
         type=Path,
@@ -102,14 +112,14 @@ def _add_server_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Directory with pre-downloaded .tar.gz or .zip archives; skip download when archive matches.",
     )
 
-    install.set_defaults(func=commands.install)
+    install.set_defaults(func=server_command("install"))
 
     start = server_subparsers.add_parser(
         "start",
         help="Start the RL-Insight server stack.",
         parents=[_log_dir_parser()],
     )
-    _add_common_config_args(start)
+    add_config_arg(start)
     start.add_argument(
         "--auto-port",
         action="store_true",
@@ -132,7 +142,7 @@ def _add_server_parser(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Run in foreground and stream service logs.",
     )
-    start.set_defaults(func=commands.start)
+    start.set_defaults(func=server_command("start"))
 
     status = server_subparsers.add_parser(
         "status",
@@ -145,14 +155,15 @@ def _add_server_parser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help="Path to promtool; auto-detected when omitted.",
     )
+    add_config_arg(status)
     status.set_defaults(func=_handle_server_status)
 
     stop = server_subparsers.add_parser(
         "stop",
         help="Stop the RL-Insight server stack.",
     )
-    _add_common_config_args(stop)
-    stop.set_defaults(func=commands.stop)
+    add_config_arg(stop)
+    stop.set_defaults(func=server_command("stop"))
 
     targets = server_subparsers.add_parser(
         "targets",
@@ -168,15 +179,32 @@ def _add_server_parser(subparsers: argparse._SubParsersAction) -> None:
         type=Path,
         help="YAML file containing Prometheus jobs and targets.",
     )
-    _add_common_config_args(add_targets)
-    add_targets.set_defaults(func=commands.add_targets)
+    add_config_arg(add_targets)
+    add_targets.set_defaults(func=server_command("add_targets"))
 
 
 def _handle_server_status(args: argparse.Namespace) -> int:
     """Inspect persisted data and print the result."""
+    from .server.commands import ServerCommands
+    from .server.runtime import managed_mcp_status
     from .utils.data_inspection import inspect_data_directory, print_summaries
+    from .utils.monitor_config_loader import load_server_config_file
 
-    data_dir = _resolve_data_dir(args)
+    try:
+        conf = load_server_config_file(args.config)
+        if args.log_dir is not None:
+            ServerCommands._apply_log_dir(conf, args.log_dir)
+        data_dir = ServerCommands._data_dir(conf)
+    except Exception as exc:
+        print(f"Server status failed to load configuration: {exc}", file=sys.stderr)
+        return 1
+
+    try:
+        status = managed_mcp_status(conf)
+        if status:
+            print(status)
+    except Exception as exc:
+        print(f"Warning: cannot inspect managed MCP: {exc}", file=sys.stderr)
     try:
         summaries = inspect_data_directory(data_dir, promtool_bin=args.promtool_bin)
     except (FileNotFoundError, subprocess.CalledProcessError, ValueError) as exc:
@@ -185,22 +213,6 @@ def _handle_server_status(args: argparse.Namespace) -> int:
 
     print_summaries(summaries)
     return 0
-
-
-def _resolve_data_dir(args: argparse.Namespace) -> Path:
-    if args.log_dir is None:
-        return (MonitorPaths.STATE_ROOT / "data").resolve()
-    return args.log_dir.expanduser().resolve()
-
-
-def _add_common_config_args(parser: argparse.ArgumentParser) -> None:
-    """Attach ``--config`` shared by subcommands that read stack YAML."""
-    parser.add_argument(
-        "--config",
-        type=Path,
-        default=None,
-        help="Server YAML; default is bundled rl_insight/config/config.yaml.",
-    )
 
 
 if __name__ == "__main__":

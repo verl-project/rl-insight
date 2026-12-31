@@ -185,7 +185,13 @@ class ServerCommands:
                     [[row["name"], row["pid"], row["status"]] for row in stopped],
                 )
             )
-            print("RL-Insight server services stopped.")
+            if code:
+                print(
+                    "Some services failed to stop. State retained for retry.",
+                    file=sys.stderr,
+                )
+            else:
+                print("RL-Insight server services stopped.")
         else:
             print("No running RL-Insight server services were found.")
         return code

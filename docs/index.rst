@@ -33,6 +33,7 @@ then use :doc:`Configuration <programming_guide/interfaces/configuration>` to co
    :maxdepth: 2
    :caption: Advanced Features
 
+   Read-only MCP Server <mcp>
    Hardware Monitoring <advanced_features/hardware/index>
    Local Persisted Data Status <advanced_features/local_persisted_data_status>
    Distributions in Push Sinks <advanced_features/push_distributions>

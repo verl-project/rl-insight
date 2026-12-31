@@ -46,6 +46,9 @@ recipe = [
 test = [
   "pytest",
 ]
+mcp = [
+  "mcp>=1.22.0,<2",
+]
 
 [project.scripts]
 rl-insight = "rl_insight.cli:main"
