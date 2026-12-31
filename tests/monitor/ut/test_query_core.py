@@ -950,3 +950,98 @@ def test_invalid_trace_options(args):
 def test_conflicting_metric_options(args):
     with pytest.raises(ValueError, match="cannot be combined"):
         QueryClient().query_metrics(**args)
+
+
+def test_tempo_261_unnamed_match_and_protobuf_detail_ids():
+    """Reduced Tempo 2.6.1 responses from a synthetic metric_log under train."""
+    tid = "bee19745913745d88db03122f4dfee6b"
+    attrs = _otlp_attrs(
+        {
+            "monitor.trace_segment": "metric_log",
+            "metric.name": "loss",
+            "global_step": 42,
+            "metric.value": 0.375,
+        }
+    )
+    match = {
+        "spanID": "000000000000002a",
+        "startTimeUnixNano": "1798707309720048000",
+        "attributes": attrs,
+    }
+    span_set = {"spans": [match], "matched": 1}
+    child = {
+        "traceId": "vuGXRZE3RdiNsDEi9N/uaw==",
+        "spanId": "AAAAAAAAACo=",
+        "parentSpanId": "AAAAAAAAAAE=",
+        "name": "metric_log",
+        "startTimeUnixNano": match["startTimeUnixNano"],
+        "endTimeUnixNano": match["startTimeUnixNano"],
+        "attributes": attrs,
+    }
+
+    def handler(path, params):
+        if path == "/api/search":
+            return _json_resp(
+                {
+                    "traces": [
+                        {
+                            "traceID": tid,
+                            "rootTraceName": "train",
+                            "spanSet": span_set,
+                            "spanSets": [span_set],
+                        }
+                    ]
+                }
+            )
+        assert path == f"/api/traces/{tid}"
+        return _json_resp({"batches": [{"scopeSpans": [{"spans": [child]}]}]})
+
+    with _MockBackendServer(handler) as server:
+        client = QueryClient(tempo_url=server.base_url)
+        (trace,) = client.query_traces(
+            project="sj",
+            experiment_name="real",
+            trace_segment="metric_log",
+            global_step=42,
+            metric_name="loss",
+        )["traces"]
+        (summary,) = trace["spans"]
+        detail = client.query_traces(trace_id=trace["trace_id"])
+        (span,) = detail["spans"]
+    assert trace["root_trace_name"] == "train"
+    assert summary["name"] == "" and span["name"] == "metric_log"
+    assert summary["is_metric_log"] and span["is_metric_log"]
+    assert summary["trace_id"] == detail["trace_id"] == span["trace_id"] == tid
+    assert summary["span_id"] == span["span_id"] == match["spanID"]
+    assert span["parent_span_id"] == "0000000000000001"
+
+
+def test_detail_ids_normalized_before_dedup_and_sort(monkeypatch):
+    client = QueryClient()
+    spans = [
+        {"spanId": value}
+        for value in (
+            "AAAAAAAAACo=",
+            "000000000000002A",
+            "000000000000000B",
+            "bad!bad!bad=",
+            "AAAAAAAAAAAAAAA=",
+            "AAAAAAAAACp=",
+            "opaque",
+        )
+    ]
+    monkeypatch.setattr(
+        client.tempo,
+        "get_trace",
+        lambda *a, **kw: {"batches": [{"scopeSpans": [{"spans": spans}]}]},
+    )
+    page = client.query_traces(trace_id="DEADBEEF00000001")
+    assert page["trace_id"] == "deadbeef00000001"
+    assert [span["span_id"] for span in page["spans"]] == [
+        "000000000000000b",
+        "000000000000002a",
+        "AAAAAAAAAAAAAAA=",
+        "AAAAAAAAACp=",
+        "bad!bad!bad=",
+        "opaque",
+    ]

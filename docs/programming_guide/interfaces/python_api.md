@@ -139,6 +139,15 @@ while offset is not None:
     offset = page["next_span_offset"]
 ```
 
+Tempo search can omit a matched span's name. In that case `name` is an empty
+string and `root_trace_name` identifies only the root. Fetch detail to see the
+recorded child name. Match spans by `(trace_id, span_id)`. Query results use
+lowercase hex for hex IDs and canonical padded Base64 IDs of the expected
+width (8 bytes for spans and parents, 8 or 16 for traces). This preserves
+leading zeros and changes previously returned Base64 detail IDs. Other ID
+strings pass through unchanged. Supply hex when requesting trace detail.
+Restart pagination from zero after upgrading because ID ordering can change.
+
 Each detail call fetches the trace again and sorts deduplicated spans by
 `(start_time_ns, span_id)`. Use a static trace for repeatable pages. The default
 page size is 50 spans and the maximum is 200. A byte limit may shorten a page.
