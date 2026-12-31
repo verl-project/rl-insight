@@ -188,6 +188,15 @@ jobs:
           print("rl_insight", rl_insight.__version__, rl_insight.__file__)
           PY
 
+      - name: Use writable HuggingFace cache
+        run: |
+          HF_HOME="$(mktemp -d "${RUNNER_TEMP:-/tmp}/hf-home.XXXXXXXX")"
+          mkdir -p "${HF_HOME}/datasets" "${HF_HOME}/hub" "${HF_HOME}/xdg"
+          echo "HF_HOME=${HF_HOME}" >> "${GITHUB_ENV}"
+          echo "HF_DATASETS_CACHE=${HF_HOME}/datasets" >> "${GITHUB_ENV}"
+          echo "HF_HUB_CACHE=${HF_HOME}/hub" >> "${GITHUB_ENV}"
+          echo "XDG_CACHE_HOME=${HF_HOME}/xdg" >> "${GITHUB_ENV}"
+
       - name: Install verl package (verl cases)
         if: inputs.case_name == 'verl_vllm' || inputs.case_name == 'verl_sglang'
         run: |
