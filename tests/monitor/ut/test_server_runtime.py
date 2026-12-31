@@ -573,3 +573,56 @@ def test_managed_mcp_spawn_failure_keeps_server_running(tmp_path, monkeypatch, c
         runtime_module._read_state(runtime.state_file)["services"][0]["pid"]
         == monitor.pid
     )
+
+
+@pytest.mark.parametrize("outcome", ["killed", "timeout", "identity_changed", "gone"])
+def test_mcp_stop_rechecks_identity_and_retains_failed_state(
+    tmp_path, monkeypatch, outcome
+):
+    import json
+    from unittest.mock import Mock
+
+    conf = load_server_config_file()
+    conf.server.state_file = str(tmp_path / "state.json")
+    runtime = runtime_module.LocalServiceRuntime(conf, tmp_path)
+    mcp = {
+        "name": "mcp",
+        "pid": 101,
+        "created_at": 42,
+        "command": ["python", "-m", "rl_insight.cli", "mcp"],
+    }
+    state = {"services": [{"name": "tempo", "pid": 102}, mcp], "runtime_dir": "saved"}
+    runtime.state_file.write_text(json.dumps(state))
+    process = Mock()
+    psutil = runtime_module.psutil
+    process.wait.side_effect = [
+        psutil.TimeoutExpired(8),
+        psutil.TimeoutExpired(2) if outcome == "timeout" else 0,
+    ]
+    if outcome == "gone":
+        process.kill.side_effect = psutil.NoSuchProcess(101)
+    owned = Mock(
+        side_effect=[process, None if outcome == "identity_changed" else process]
+    )
+    terminate_backend = Mock()
+    monkeypatch.setattr(runtime_module, "_owned_mcp", owned)
+    monkeypatch.setattr(runtime_module, "is_process_running", lambda pid: True)
+    monkeypatch.setattr(runtime_module, "_terminate_pid", terminate_backend)
+    code, rows = runtime.stop()
+    terminate_backend.assert_called_once_with(102)
+    process.terminate.assert_called_once_with()
+    assert owned.call_count == 2
+    if outcome == "identity_changed":
+        process.kill.assert_not_called()
+    else:
+        process.kill.assert_called_once_with()
+    if outcome in ("timeout", "identity_changed"):
+        assert code == 1 and rows[-1]["status"] == "stop failed"
+        assert runtime_module._read_state(runtime.state_file) == {
+            "services": [mcp],
+            "runtime_dir": "saved",
+        }
+    else:
+        assert code == 0 and not runtime.state_file.exists()
+    if outcome in ("killed", "timeout"):
+        process.wait.assert_called_with(timeout=2)

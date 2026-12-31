@@ -135,6 +135,9 @@ def is_ci_unreachable_host(url: str) -> bool:
     they work for users; only the CI reachability check ignores them.
     """
     host = (urlparse(url).hostname or "").lower()
+    # Loopback examples refer to the reader's services, never a public site.
+    if host in {"127.0.0.1", "localhost", "::1"}:
+        return True
     return any(
         host == skipped or host.endswith("." + skipped)
         for skipped in CI_UNREACHABLE_HOSTS
@@ -142,6 +145,12 @@ def is_ci_unreachable_host(url: str) -> bool:
 
 
 def test_is_ci_unreachable_host() -> None:
+    assert is_ci_unreachable_host("http://127.0.0.1:18081/mcp")
+    assert is_ci_unreachable_host("http://localhost:18081/mcp")
+    assert is_ci_unreachable_host("http://[::1]:18081/mcp")
+    assert not is_ci_unreachable_host("https://127.0.0.1.example.com/mcp")
+    assert not is_ci_unreachable_host("https://localhost@example.com/mcp")
+    assert not is_ci_unreachable_host("https://example.com/127.0.0.1")
     assert is_ci_unreachable_host("https://gitcode.com/Ascend/slime-ascend")
     assert is_ci_unreachable_host("https://www.gitcode.com/Ascend/slime-ascend")
     assert not is_ci_unreachable_host("https://github.com/verl-project/rl-insight")

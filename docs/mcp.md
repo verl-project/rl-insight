@@ -91,7 +91,9 @@ Status reports the managed endpoint and PID alongside persisted data.
 Both start and status resolve the data directory from `--log-dir`, then
 `server.data_dir`, then `~/.rl-insight/data`.
 Stop checks the recorded PID, process creation time and command line. It skips
-processes whose identity cannot be verified. Standalone `rl-insight mcp`
+processes whose identity cannot be verified. If graceful shutdown times out,
+stop verifies ownership again before forcing termination. A failed termination
+returns a nonzero status and retains the pending process record for retry. Standalone `rl-insight mcp`
 remains independent and accepts `--prom-url` and `--tempo-url` overrides.
 Use it for external backends or authenticated LAN access.
 

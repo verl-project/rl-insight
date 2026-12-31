@@ -390,6 +390,7 @@ class LocalServiceRuntime:
             return 0, []
 
         stopped: list[dict[str, Any]] = []
+        pending: list[dict[str, Any]] = []
         for service in services:
             pid = int(service.get("pid", 0) or 0)
             name = str(service.get("name", "unknown"))
@@ -412,10 +413,20 @@ class LocalServiceRuntime:
                     continue
                 try:
                     process.terminate()
-                    process.wait(timeout=8)
+                    try:
+                        process.wait(timeout=8)
+                    except psutil.TimeoutExpired:
+                        # A PID may have been recycled or the process may have exec'd.
+                        if _owned_mcp(service) is None:
+                            raise RuntimeError(
+                                "MCP ownership no longer verified"
+                            ) from None
+                        process.kill()
+                        process.wait(timeout=2)
                 except psutil.NoSuchProcess:
                     pass
-                except psutil.Error as exc:
+                except (psutil.Error, RuntimeError) as exc:
+                    pending.append(service)
                     print(f"Warning: failed to stop MCP: {exc}", file=sys.stderr)
                     stopped.append({"name": name, "pid": pid, "status": "stop failed"})
                     continue
@@ -423,6 +434,18 @@ class LocalServiceRuntime:
                 _terminate_pid(pid)
             stopped.append({"name": name, "pid": pid, "status": "stopped"})
 
+        if pending:
+            # Never retry a stop against the PIDs of already stopped backends.
+            state["services"] = list(reversed(pending))
+            temporary = self.state_file.with_name(
+                f".{self.state_file.name}.{os.getpid()}.tmp"
+            )
+            try:
+                temporary.write_text(json.dumps(state, indent=2), encoding="utf-8")
+                os.replace(temporary, self.state_file)
+            finally:
+                temporary.unlink(missing_ok=True)
+            return 1, list(reversed(stopped))
         _remove_state(self.state_file)
         return 0, list(reversed(stopped))
 
