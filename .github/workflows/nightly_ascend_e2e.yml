@@ -103,7 +103,7 @@ jobs:
       image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/verl/verl:latest-vllm-a3-ubuntu
       shm_size: "160g"
       timeout_minutes: 240
-      steps: ${{ inputs.steps || '12' }}
+      steps: ${{ (github.event_name == 'pull_request' && '2') || inputs.steps || '12' }}
       verl_ref: ${{ inputs.verl_ref || 'main' }}
       project: rl-insight-verl-ascend
       experiment_prefix: verl_ascend_qwen3_0_6b_vllm_ci_${{ github.run_id }}_${{ github.run_attempt }}
@@ -120,7 +120,7 @@ jobs:
       image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/verl/verl:latest-sglang-a3-ubuntu
       shm_size: "16g"
       timeout_minutes: 240
-      steps: ${{ inputs.steps || '12' }}
+      steps: ${{ (github.event_name == 'pull_request' && '2') || inputs.steps || '12' }}
       verl_ref: ${{ inputs.verl_ref || 'main' }}
       project: rl-insight-verl-ascend
       experiment_prefix: verl_ascend_qwen3_0_6b_sglang_ci_${{ github.run_id }}_${{ github.run_attempt }}
@@ -137,6 +137,7 @@ jobs:
       image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/verl/verl:latest-vllm-a3-ubuntu
       shm_size: "16g"
       timeout_minutes: 240
+      steps: ${{ (github.event_name == 'pull_request' && '2') || inputs.steps || '12' }}
       project: uni_agent_ascend
       experiment_prefix: mem_agent_qwen3_0_6b_ci_${{ github.run_id }}_${{ github.run_attempt }}
 
@@ -185,6 +186,6 @@ jobs:
       image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/verl/verl:latest-vllm-a3-ubuntu
       shm_size: "16g"
       timeout_minutes: 30
-      steps: ${{ inputs.steps || '12' }}
+      steps: ${{ (github.event_name == 'pull_request' && '2') || inputs.steps || '12' }}
       project: quick_start_demo
       experiment_prefix: quick_start_demo_ci_${{ github.run_id }}_${{ github.run_attempt }}
