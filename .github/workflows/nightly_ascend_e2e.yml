@@ -209,6 +209,7 @@ jobs:
       image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/verl/verl:latest-vllm-a3-ubuntu
       shm_size: "16g"
       timeout_minutes: 30
-      steps: ${{ (github.event_name == 'pull_request' && '2') || inputs.steps || '12' }}
+      # quick_start_demo needs enough loop iterations for Prometheus/Tempo to scrape.
+      steps: ${{ inputs.steps || '12' }}
       project: quick_start_demo
       experiment_prefix: quick_start_demo_ci_${{ github.run_id }}_${{ github.run_attempt }}
