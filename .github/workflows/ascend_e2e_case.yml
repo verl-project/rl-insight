@@ -267,10 +267,17 @@ jobs:
             done
             if [ "${downloaded}" -ne 1 ]; then
               echo "hf-mirror failed; falling back to huggingface.co"
-              HF_ENDPOINT=https://huggingface.co python3 - <<'PY'
+              if ! HF_ENDPOINT=https://huggingface.co python3 - <<'PY'
           from huggingface_hub import snapshot_download
           snapshot_download("Qwen/Qwen2.5-0.5B-Instruct", local_dir="/home/slime-ascend_CI/slime-ascend/weights/Qwen2.5-0.5B-Instruct")
           PY
+              then
+                echo "snapshot downloads failed; fetching Qwen2.5-0.5B-Instruct files directly from hf-mirror"
+                base="https://hf-mirror.com/Qwen/Qwen2.5-0.5B-Instruct/resolve/main"
+                for f in config.json generation_config.json tokenizer.json tokenizer_config.json vocab.json merges.txt special_tokens_map.json model.safetensors; do
+                  curl -fL --retry 3 --retry-delay 5 -o "${ROOT}/weights/Qwen2.5-0.5B-Instruct/${f}" "${base}/${f}" || exit 1
+                done
+              fi
             fi
           fi
           if [ ! -d "${ROOT}/weights-MA/Qwen2.5-0.5B-Instruct_torch_dist" ]; then

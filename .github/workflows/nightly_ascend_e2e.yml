@@ -95,7 +95,8 @@ jobs:
           curl -fL --retry 3 --retry-delay 5 -o /tmp/grafana.tar.gz \
             https://dl.grafana.com/oss/release/grafana-13.0.0.linux-arm64.tar.gz
           tar -xzf /tmp/grafana.tar.gz -C /tmp/graf \
-            grafana-13.0.0/bin/grafana grafana-13.0.0/conf grafana-13.0.0/public/emails
+            grafana-13.0.0/bin/grafana grafana-13.0.0/conf grafana-13.0.0/public/emails \
+            grafana-13.0.0/public/app/plugins/datasource
           tar -czf server-archives/grafana-13.0.0.linux-arm64.tar.gz -C /tmp/graf grafana-13.0.0
           ls -lh server-archives
       - name: Upload server archives artifact for verl_vllm
