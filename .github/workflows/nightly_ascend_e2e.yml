@@ -235,7 +235,9 @@ jobs:
     uses: ./.github/workflows/ascend_e2e_case.yml
     with:
       case_name: quick_start_demo
-      runner: linux-aarch64-a3-800i-8
+      # TEMPORARY: quick_start_demo needs no NPU; use the smaller A3 pool while
+      # the 8-NPU runners are busy with the remaining training cases.
+      runner: linux-aarch64-a3-800i-4
       image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/verl/verl:latest-vllm-a3-ubuntu
       shm_size: "16g"
       timeout_minutes: 30
