@@ -26,12 +26,35 @@ The external JSON file remains the maintenance source. Grafana UI changes are no
 
 ## Shipped dashboards outside the default set
 
-`recipe/dashboards` in the source tree holds dashboards that ship with the repository but are not provisioned by default, so they never add panels to the bundled dashboards. The current set is `sglang/sglang_request_length.json`, which plots the prompt and generation token-length histograms of an SGLang rollout.
-
-Start the stack with that directory to load them:
+The optional dashboards in `recipe/dashboards` keep the bundled dashboards unchanged. From the repository root, start the stack with the extra directory to load them.
 
 ```bash
 rl-insight server start --extra-dashboard-dir recipe/dashboards
 ```
 
-The `sglang` subdirectory becomes a Grafana folder of the same name, so the dashboard appears as **sglang → SGLang: Request Length**. Dashboards here are not part of the provisioned set, so the bundled dashboards keep their own panel sets and the recipe dashboards can change without touching them. Without the flag, only the bundled dashboards are provisioned.
+Each subdirectory becomes a Grafana folder.
+
+- **sglang → SGLang: Request Length** plots the prompt and generation token-length histograms of an SGLang rollout.
+- **vllm_router → vLLM Router decisions** shows where an external [vLLM Router](https://github.com/vllm-project/router) sends new work, how many requests it tracks in flight per worker and which workers it considers healthy.
+
+### Register a vLLM Router
+
+Copy `recipe/config/vllm_router_targets.yaml` to `router-targets.yaml` on the server host. Set `target` to the router's metrics host and port as seen by Prometheus. Keep `router_source: vllm_router` so the dashboard can find the target. Register each router process once.
+
+For a dedicated router, match `project` and `experiment_name` to the run. For a shared router, use a separate infrastructure project. Static scrape labels apply to all traffic through that router.
+
+```bash
+rl-insight server targets add router-targets.yaml
+```
+
+Select the project, experiment, job and router in Grafana. **Prometheus scrape status** shows whether Prometheus could read the router's metrics. A successful scrape can still report an unhealthy worker. Missing **Worker health** data leaves that worker's state unknown.
+
+### Compare routing decisions with engine queues
+
+When one engine has a queue, check whether it still receives most new requests.
+
+1. Match each `worker` URL to its engine metrics target using your deployment configuration. For numeric [worker slots](https://github.com/vllm-project/router/pull/711), first use `GET /list_workers` on the router API port. Slots can be reused, so the current mapping only applies while the assignment is unchanged.
+2. Read the target's `replica` and `engine` labels on `vllm:num_requests_waiting` in Prometheus. Two workers can both have `engine="0"`. Use the replica to distinguish them when available. If the labels do not identify the worker uniquely, inspect the individual scrape targets before comparing them.
+3. Compare **Share of recorded decisions** with **vLLM: Scheduler State** on the engine dashboard over the same time range. Each share uses one router and one policy. Windows with no recorded selections have no share.
+
+A selection can fail or be retried before the engine completes a request. On vLLM Router 0.1.18.1, `power_of_two` can skip recording decisions when only one worker is healthy ([upstream #656](https://github.com/vllm-project/router/pull/656)). Short requests can also fall between samples of **In-flight requests by worker**.
