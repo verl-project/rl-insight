@@ -140,7 +140,7 @@ jobs:
 
       - name: Install rl-insight package without upgrading image dependencies
         run: |
-          python3 -m pip install --no-deps -e .
+          python3 -m pip install --no-deps --no-build-isolation -e .
           python3 - <<'PY'
           import importlib
           import subprocess
@@ -211,7 +211,7 @@ jobs:
         if: inputs.case_name == 'verl_omni'
         working-directory: ${{ github.workspace }}/verl-omni-src
         run: |
-          python3 -m pip install --no-deps --force-reinstall "verl @ git+https://github.com/verl-project/verl.git@$(cat .github/verl_pin.txt)"
+          python3 -m pip install --no-build-isolation --no-deps --force-reinstall "verl @ git+https://github.com/verl-project/verl.git@$(cat .github/verl_pin.txt)"
           python3 -m pip install "TransferQueue==0.1.12"
 
       - name: Sync pinned verl-omni NPU stack onto base image
@@ -252,6 +252,12 @@ jobs:
             exit "${rc}"
           fi
 
+      - name: Download prefetched rl-insight server archives
+        uses: actions/download-artifact@v4
+        with:
+          name: rl-insight-server-archives
+          path: server-archives
+
       - name: Install rl-insight server binaries (Prometheus, Tempo, Grafana)
         timeout-minutes: 20
         run: |
@@ -259,7 +265,7 @@ jobs:
           install_output=""
           rc=1
           for attempt in 1 2 3; do
-            install_output="$(rl-insight server install 2>&1)"
+            install_output="$(rl-insight server install --local-archive server-archives 2>&1)"
             rc=$?
             printf '%s\n' "${install_output}"
             if [ "${rc}" -eq 0 ]; then
@@ -317,6 +323,10 @@ jobs:
         if: inputs.case_name == 'verl_vllm' || inputs.case_name == 'verl_sglang'
         working-directory: ${{ github.workspace }}/verl-src
         run: |
+          export HF_HOME="$(mktemp -d "${RUNNER_TEMP:-/tmp}/hf-home.XXXXXXXX")"
+          export HF_DATASETS_CACHE="${HF_HOME}/datasets"
+          export HF_HUB_CACHE="${HF_HOME}/hub"
+          export XDG_CACHE_HOME="${HF_HOME}/xdg"
           set +e
           output="$({             ln -sfn /root/.cache/modelscope/hub/models "${HOME}/models";             ls -l "${HOME}/models/Qwen/Qwen3-0.6B/config.json";             python3 examples/data_preprocess/gsm8k.py \
               --local_dataset_path "${HOME}/.cache/modelscope/dataset/openai/gsm8k";             ls -lh "${HOME}/data/gsm8k/train.parquet" "${HOME}/data/gsm8k/test.parquet";           } 2>&1)"
@@ -571,8 +581,10 @@ jobs:
       - name: Archive verification evidence
         if: always()
         run: |
+          rl-insight server stop >/dev/null 2>&1 || true
+          sleep 3
           if [ -d "${DATA_DIR}" ]; then
-            tar -czf "rl-insight-data-${CASE_NAME}.tar.gz" -C "${GITHUB_WORKSPACE}" .rl-insight-data
+            tar --warning=no-file-changed --ignore-failed-read -czf "rl-insight-data-${CASE_NAME}.tar.gz" -C "${GITHUB_WORKSPACE}" .rl-insight-data || true
           fi
           ls -la "${REPORT}" train.log persisted-status.txt rl-insight-data-*.tar.gz 2>/dev/null || true
 
