@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-DEFAULT_MAX_RESPONSE_BYTES = 32 * 1024  # 32 KiB hard ceiling
+DEFAULT_MAX_RESPONSE_BYTES = 32 * 1024  # MCP response ceiling
 _SECONDARY_LIST_KEYS = (
     "warnings",
     "series",
@@ -38,24 +38,31 @@ def _sync_returned_count(payload: dict[str, Any], list_key: str) -> None:
     returned_key = f"returned_{list_key}"
     if isinstance(items, list) and returned_key in payload:
         payload[returned_key] = len(items)
+        if list_key == "spans" and "span_offset" in payload:
+            # Include the cursor in every size probe, even at digit boundaries.
+            end = payload["span_offset"] + len(items)
+            payload["partial"] = end < payload["total_spans"]
+            payload["next_span_offset"] = end if payload["partial"] else None
 
 
 def enforce_json_budget(
     payload: dict[str, Any],
     *,
     list_key: str | None = None,
-    max_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
+    max_bytes: int | None = None,
 ) -> dict[str, Any]:
     """Enforce a hard UTF-8 byte budget on a JSON response dict.
 
-    Guarantees ``len(encode_json_bytes(result)) <= max_bytes`` and valid JSON
+    None leaves the response unchanged. A positive budget guarantees
+    ``len(encode_json_bytes(result)) <= max_bytes`` and valid JSON
     with ``truncated=True`` and ``"response_bytes_budget"`` in
     ``truncation_reasons`` whenever trimming occurs.
     """
-    budget = int(max_bytes)
-    if budget <= 0:
+    if max_bytes is None:
+        return payload
+    budget = max_bytes
+    if type(budget) is not int or budget <= 0:
         raise ValueError(f"max_bytes must be positive, got {max_bytes!r}")
-    budget = min(budget, DEFAULT_MAX_RESPONSE_BYTES)
     if len(encode_json_bytes(payload)) <= budget:
         return payload
 

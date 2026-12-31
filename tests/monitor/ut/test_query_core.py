@@ -40,9 +40,11 @@ def _json_resp(
 def _otlp_attrs(mapping: dict[str, Any]) -> list[dict[str, Any]]:
     out = []
     for k, v in mapping.items():
-        val = (
+        val: dict[str, Any] = (
             {"intValue": str(v)}
             if isinstance(v, int) and not isinstance(v, bool)
+            else {"doubleValue": v}
+            if isinstance(v, float)
             else {"stringValue": str(v)}
         )
         out.append({"key": k, "value": val})
@@ -208,6 +210,10 @@ def test_gate4_metric_log_filtering_and_detail_recognition() -> None:
         if path == "/api/search":
             q = params.get("q", [""])[0]
             assert 'span."metric.name" = "loss"' in q and "span.global_step = 42" in q
+            projection = q.partition("| select(")[2]
+            assert (
+                "span.global_step" in projection and 'span."metric.value"' in projection
+            )
             spans = [
                 _search_span(
                     "s_metric",
@@ -217,6 +223,7 @@ def test_gate4_metric_log_filtering_and_detail_recognition() -> None:
                         "monitor.trace_segment": "metric_log",
                         "metric.name": "loss",
                         "global_step": 42,
+                        "metric.value": 0.125,
                         "project": "p",
                         "experiment_name": "e",
                     },
@@ -268,6 +275,8 @@ def test_gate4_metric_log_filtering_and_detail_recognition() -> None:
         res_search = client.query_traces(metric_name="loss", global_step=42)
         assert "lanes" not in res_search
         by_id = {sp["span_id"]: sp for sp in res_search["traces"][0]["spans"]}
+        assert by_id["s_metric"]["attributes"]["global_step"] == 42
+        assert by_id["s_metric"]["attributes"]["metric.value"] == 0.125
         assert (
             by_id["s_metric"]["is_metric_log"] is True
             and by_id["s_work"]["is_metric_log"] is False
@@ -317,9 +326,9 @@ def test_gate5_upstream_response_cap_content_length_and_streaming() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Gate 6 (B4): Chinese UTF-8 budget, tiny budget rejection & 32 KiB hard cap
+# Gate 6 (B4): Chinese UTF-8 budget, optional limits and tiny budget rejection
 # ---------------------------------------------------------------------------
-def test_gate6_chinese_utf8_json_budget_and_hard_32kib_cap() -> None:
+def test_gate6_chinese_utf8_json_budget_and_optional_cap() -> None:
     items = [
         {
             "project": f"项目-{i}",
@@ -354,10 +363,10 @@ def test_gate6_chinese_utf8_json_budget_and_hard_32kib_cap() -> None:
         QueryClient(max_response_bytes=0)
 
     client_over = QueryClient(max_response_bytes=DEFAULT_MAX_RESPONSE_BYTES * 4)
-    assert client_over.max_response_bytes == DEFAULT_MAX_RESPONSE_BYTES
+    assert client_over.max_response_bytes == DEFAULT_MAX_RESPONSE_BYTES * 4
     assert (
         client_over._resolve_max_bytes(DEFAULT_MAX_RESPONSE_BYTES * 2)
-        == DEFAULT_MAX_RESPONSE_BYTES
+        == DEFAULT_MAX_RESPONSE_BYTES * 2
     )
 
 
@@ -591,7 +600,7 @@ def test_review_b2_direct_budget_ceiling() -> None:
         "truncation_reasons": [],
     }
     trimmed = enforce_json_budget(payload, list_key="experiments", max_bytes=50_000)
-    assert len(encode_json_bytes(trimmed)) <= DEFAULT_MAX_RESPONSE_BYTES
+    assert DEFAULT_MAX_RESPONSE_BYTES < len(encode_json_bytes(trimmed)) <= 50_000
     assert (
         trimmed["truncated"] is True
         and "response_bytes_budget" in trimmed["truncation_reasons"]
@@ -816,3 +825,128 @@ def test_review_trace_search_dedup_detail_duration_and_malformed_spansets() -> N
         assert len(detail_res["spans"]) == 1
         assert detail_res["spans"][0]["duration_ms"] == 0.0
         assert detail_res["spans"][0]["is_metric_log"] is True
+
+
+@pytest.mark.parametrize("budget", [None, DEFAULT_MAX_RESPONSE_BYTES, 65536])
+def test_trace_pages_cover_static_trace_exactly_once(monkeypatch, budget):
+    client = QueryClient(max_response_bytes=budget)
+    spans = [
+        {
+            "spanId": f"{i:04}",
+            "startTimeUnixNano": str(i % 7),
+            "attributes": _otlp_attrs({"message": "测试" * 80}),
+        }
+        for i in range(423)
+    ]
+    expected = [
+        s["spanId"]
+        for s in sorted(spans, key=lambda s: (int(s["startTimeUnixNano"]), s["spanId"]))
+    ]
+
+    def get_trace(*args, **kwargs):
+        spans.reverse()
+        return {"batches": [{"scopeSpans": [{"spans": spans + spans[:2]}]}]}
+
+    monkeypatch.setattr(client.tempo, "get_trace", get_trace)
+    seen = []
+    offset = 0
+    while offset is not None:
+        page = client.query_traces(
+            trace_id="abc",
+            span_offset=offset,
+            max_spans=500,
+            max_response_bytes=1000000 if budget else None,
+        )
+        size = len(encode_json_bytes(page))
+        if budget:
+            assert size <= budget
+        if not offset:
+            if budget is None:
+                assert page["returned_spans"] == 200 and size > 65536
+            else:
+                assert "response_bytes_budget" in page["truncation_reasons"]
+                if budget == 65536:
+                    assert size > DEFAULT_MAX_RESPONSE_BYTES
+        assert page["span_offset"] == offset
+        assert page["total_spans"] == len(expected)
+        assert 0 < page["returned_spans"] == len(page["spans"]) <= 200
+        seen.extend(s["span_id"] for s in page["spans"])
+        offset = page["next_span_offset"]
+        assert page["partial"] == (offset is not None)
+        assert offset == (len(seen) if len(seen) < len(expected) else None)
+    assert seen == expected
+
+
+def test_trace_page_boundaries(monkeypatch):
+    client = QueryClient()
+    spans = [{"spanId": "a", "name": "x" * 40000}]
+    monkeypatch.setattr(
+        client.tempo,
+        "get_trace",
+        lambda *a, **kw: {"batches": [{"scopeSpans": [{"spans": spans}]}]},
+    )
+    with pytest.raises(ValueError, match="too small"):
+        client.query_traces(trace_id="abc", max_response_bytes=32768)
+    for offset in (1, 2):
+        page = client.query_traces(trace_id="abc", span_offset=offset)
+        assert page["spans"] == [] and page["next_span_offset"] is None
+
+
+@pytest.mark.parametrize("selector", ["traceql", "trace_id"])
+@pytest.mark.parametrize(
+    "key",
+    [
+        "project",
+        "experiment_name",
+        "span_name",
+        "trace_segment",
+        "global_step",
+        "metric_name",
+        "service_name",
+    ],
+)
+def test_trace_selectors_reject_structured_filters(selector, key):
+    with pytest.raises(ValueError, match=key):
+        QueryClient().query_traces(
+            **{selector: "abc", key: 0 if key == "global_step" else "p"}
+        )
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"trace_id": "abc", "traceql": "{}"},
+        {"trace_id": "abc", "start": 0},
+        {"trace_id": "abc", "end": 1},
+        {"trace_id": "abc", "lookback_seconds": 60},
+        {"trace_id": "abc", "limit": 20},
+        {"trace_id": "abc", "spss": 3},
+        {"span_offset": 0},
+        {"max_spans": 50},
+        {"trace_id": " "},
+        {"traceql": " "},
+        {"trace_id": "abc", "span_offset": -1},
+        {"trace_id": "abc", "span_offset": 1.5},
+        {"trace_id": "abc", "span_offset": False},
+        {"start": 0, "lookback_seconds": 1},
+    ],
+)
+def test_invalid_trace_options(args):
+    with pytest.raises(ValueError, match="cannot be combined|must"):
+        QueryClient().query_traces(**args)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"metric": "up", "mode": "instant", "start": 0},
+        {"promql": "up", "time": 0, "end": 5},
+        {"metric": "up", "step": 5},
+        {"metric": "up", "limit": 100},
+        {"discover_pattern": ".*", "mode": "range"},
+        {"discover_pattern": ".*", "max_series": 5},
+    ],
+)
+def test_conflicting_metric_options(args):
+    with pytest.raises(ValueError, match="cannot be combined"):
+        QueryClient().query_metrics(**args)

@@ -116,3 +116,48 @@ insight.trace_span(
 Times are Unix epoch nanoseconds, not monotonic-clock readings. The API does not validate or normalize timestamps; supply an end time at or after the start. Attribute values must be OpenTelemetry scalars (`str`, `bool`, `int`, `float`) or homogeneous sequences. Unlike `trace_state` and `trace_op`, this helper does not add a `monitor.trace_segment` marker. Initialization labels are merged into the record.
 
 For structured agent trajectories, see [Agent Loop Protocol](../agent_loop_protocol.md).
+
+## Read-only queries
+
+Use `rl_insight.query.QueryClient` with Prometheus and Tempo. Python and CLI
+queries have no output byte limit by default. To limit compact UTF-8 JSON,
+set `max_response_bytes` on the client or a call. The smaller specified limit
+wins. MCP callers must set the client ceiling to `DEFAULT_MAX_RESPONSE_BYTES`
+(32 KiB). The default 10 MiB upstream response limit, timeouts, result counts,
+attribute limits and seven-day metric window still apply.
+
+```python
+from rl_insight.query import QueryClient
+
+client = QueryClient()
+offset = 0
+while offset is not None:
+    page = client.query_traces(trace_id="0123456789abcdef", span_offset=offset,
+                               max_spans=200, max_response_bytes=32768)
+    for span in page["spans"]:
+        print(span["span_id"], span["name"])
+    offset = page["next_span_offset"]
+```
+
+Each detail call fetches the trace again and sorts deduplicated spans by
+`(start_time_ns, span_id)`. Use a static trace for repeatable pages. The default
+page size is 50 spans and the maximum is 200. A byte limit may shorten a page.
+`next_span_offset` advances by `returned_spans` after trimming and is `None`
+when no more spans remain. An insufficient budget for metadata or a single
+remaining span raises `ValueError`. Pagination cannot bypass the upstream limit.
+
+- Use `trace_id` alone for detail. Only detail accepts `span_offset` and
+  `max_spans`. Search accepts either structured filters or raw `traceql`.
+  Both search forms accept time bounds, `limit` and `spss`. Generated searches
+  select `global_step` and `metric.value` for metric logs. Raw TraceQL is
+  forwarded unchanged.
+- Search can return incomplete results. Narrow the time range, filter and
+  deduplicate overlapping results by `(trace_id, span_id)` across calls.
+  Search has no stable offset or completeness guarantee.
+- For metrics, supply exactly one of `metric`, `promql` or `discover_pattern`.
+  Raw PromQL cannot use project or experiment filters. Only discovery accepts
+  `limit`. Discovery accepts time bounds but no query mode, evaluation time,
+  step or series/point limits. Use `time` for instant queries and `step` for
+  range queries. A start, end or lookback implies range mode for metric data.
+  Use either `start` or `lookback_seconds` when specifying a time window.
+  Conflicting options raise `ValueError` before a backend request.
