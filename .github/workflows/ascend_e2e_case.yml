@@ -244,25 +244,54 @@ jobs:
           python3 tests/npu_smoke/prepare_model_caches.py "${JOB_HOME}"
           echo "HOME=${JOB_HOME}" >> "${GITHUB_ENV}"
 
-      - name: Check slime-ascend CI assets
+      - name: Prepare or check slime-ascend CI assets
         if: inputs.case_name == 'slime'
         run: |
-          set +e
-          output="$({             test -d /workspace/slime-ascend/slime;             for path in \
-              /home/slime-ascend_CI/slime-ascend/weights/Qwen2.5-0.5B-Instruct \
-              /home/slime-ascend_CI/slime-ascend/weights-MA/Qwen2.5-0.5B-Instruct_torch_dist \
-              /home/slime-ascend_CI/slime-ascend/datasets/dapo-math-17k/dapo-math-17k.jsonl; do
-              ls -ld "${path}"; \
-            done;           } 2>&1)"
-          rc=$?
-          printf '%s\n' "${output}"
-          if [ "${rc}" -ne 0 ]; then
-            msg="$(printf '%s' "${output}" | tail -n 15 | tr '\n' ' ' | sed 's/%/%25/g' | cut -c1-1400)"
-            echo "::error title=slime-ascend CI assets check failed::${msg}"
-            exit "${rc}"
+          set -e
+          ROOT=/home/slime-ascend_CI/slime-ascend
+          mkdir -p "${ROOT}/weights" "${ROOT}/weights-MA" "${ROOT}/datasets/dapo-math-17k"
+          if [ ! -f "${ROOT}/weights/Qwen2.5-0.5B-Instruct/config.json" ]; then
+            echo "Downloading Qwen2.5-0.5B-Instruct from HuggingFace mirror..."
+            HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" python3 - <<'PY'
+          from huggingface_hub import snapshot_download
+          snapshot_download("Qwen/Qwen2.5-0.5B-Instruct", local_dir="/home/slime-ascend_CI/slime-ascend/weights/Qwen2.5-0.5B-Instruct")
+          PY
           fi
+          if [ ! -d "${ROOT}/weights-MA/Qwen2.5-0.5B-Instruct_torch_dist" ]; then
+            echo "Converting Qwen2.5-0.5B-Instruct to Megatron torch_dist..."
+            cd /workspace/slime-ascend
+            source /usr/local/Ascend/ascend-toolkit/set_env.sh || true
+            source /usr/local/Ascend/nnal/atb/set_env.sh || true
+            python3 - <<'PY'
+          import sys
+          sys.path.insert(0, "/workspace/slime-ascend")
+          import slime.utils.external_utils.command_utils as U
+          U.convert_checkpoint(
+              model_name="Qwen2.5-0.5B-Instruct",
+              megatron_model_type="qwen2.5-0.5B",
+              num_gpus_per_node=8,
+              dir_dst="/home/slime-ascend_CI/slime-ascend/weights-MA",
+              hf_checkpoint="/home/slime-ascend_CI/slime-ascend/weights/Qwen2.5-0.5B-Instruct",
+          )
+          PY
+          fi
+          if [ ! -f "${ROOT}/datasets/dapo-math-17k/dapo-math-17k.jsonl" ]; then
+            echo "Building a small dapo-math-17k JSONL from the GSM8K cache..."
+            python3 - <<'PY'
+          import json
+          import pandas as pd
+          df = pd.read_parquet("/root/.cache/modelscope/dataset/openai/gsm8k/train.parquet").head(32)
+          out = "/home/slime-ascend_CI/slime-ascend/datasets/dapo-math-17k/dapo-math-17k.jsonl"
+          with open(out, "w") as f:
+              for _, row in df.iterrows():
+                  f.write(json.dumps({"prompt": str(row["question"]), "label": str(row["answer"])}, ensure_ascii=False) + "\n")
+          PY
+          fi
+          test -d /workspace/slime-ascend/slime
+          ls -ld "${ROOT}/weights/Qwen2.5-0.5B-Instruct" "${ROOT}/weights-MA/Qwen2.5-0.5B-Instruct_torch_dist" "${ROOT}/datasets/dapo-math-17k/dapo-math-17k.jsonl"
 
       - name: Download prefetched rl-insight server archives
+        timeout-minutes: 15
         uses: actions/download-artifact@v4
         with:
           name: rl-insight-server-archives

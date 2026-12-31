@@ -74,15 +74,29 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Download arm64 Prometheus, Tempo and Grafana archives
+      - name: Download and strip arm64 Prometheus, Tempo and Grafana archives
         run: |
-          mkdir -p server-archives
-          curl -fL --retry 3 --retry-delay 5 -o server-archives/prometheus-2.54.1.linux-arm64.tar.gz \
+          set -e
+          mkdir -p server-archives /tmp/prom /tmp/tempo /tmp/graf
+          curl -fL --retry 3 --retry-delay 5 -o /tmp/prometheus.tar.gz \
             https://github.com/prometheus/prometheus/releases/download/v2.54.1/prometheus-2.54.1.linux-arm64.tar.gz
-          curl -fL --retry 3 --retry-delay 5 -o server-archives/tempo_2.6.1_linux_arm64.tar.gz \
+          tar -xzf /tmp/prometheus.tar.gz -C /tmp/prom
+          mkdir -p /tmp/prom-out/prometheus-2.54.1.linux-arm64
+          cp /tmp/prom/prometheus-2.54.1.linux-arm64/prometheus /tmp/prom-out/prometheus-2.54.1.linux-arm64/
+          tar -czf server-archives/prometheus-2.54.1.linux-arm64.tar.gz -C /tmp/prom-out prometheus-2.54.1.linux-arm64
+
+          curl -fL --retry 3 --retry-delay 5 -o /tmp/tempo.tar.gz \
             https://github.com/grafana/tempo/releases/download/v2.6.1/tempo_2.6.1_linux_arm64.tar.gz
-          curl -fL --retry 3 --retry-delay 5 -o server-archives/grafana-13.0.0.linux-arm64.tar.gz \
+          tar -xzf /tmp/tempo.tar.gz -C /tmp/tempo tempo
+          mkdir -p /tmp/tempo-out/tempo_2.6.1_linux_arm64
+          cp /tmp/tempo/tempo /tmp/tempo-out/tempo_2.6.1_linux_arm64/
+          tar -czf server-archives/tempo_2.6.1_linux_arm64.tar.gz -C /tmp/tempo-out tempo_2.6.1_linux_arm64
+
+          curl -fL --retry 3 --retry-delay 5 -o /tmp/grafana.tar.gz \
             https://dl.grafana.com/oss/release/grafana-13.0.0.linux-arm64.tar.gz
+          tar -xzf /tmp/grafana.tar.gz -C /tmp/graf \
+            grafana-13.0.0/bin/grafana grafana-13.0.0/conf grafana-13.0.0/public/emails
+          tar -czf server-archives/grafana-13.0.0.linux-arm64.tar.gz -C /tmp/graf grafana-13.0.0
           ls -lh server-archives
       - name: Upload server archives artifact
         uses: actions/upload-artifact@v4
@@ -93,7 +107,10 @@ jobs:
 
   check_verl_trainer_v1_with_vllm_engine:
     needs: prefetch_server_binaries
+    # TEMPORARY: these cases already passed (or need an A2 SoC); skip them on
+    # PR debugging runs so the remaining cases get runner/network bandwidth.
     if: >-
+      github.event_name != 'pull_request' &&
       (github.repository_owner == 'verl-project' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') &&
       (inputs.case == '' || inputs.case == 'all' || inputs.case == 'verl_vllm')
     uses: ./.github/workflows/ascend_e2e_case.yml
@@ -127,7 +144,10 @@ jobs:
 
   check_agent_loop_trajectory:
     needs: prefetch_server_binaries
+    # TEMPORARY: these cases already passed (or need an A2 SoC); skip them on
+    # PR debugging runs so the remaining cases get runner/network bandwidth.
     if: >-
+      github.event_name != 'pull_request' &&
       (github.repository_owner == 'verl-project' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') &&
       (inputs.case == '' || inputs.case == 'all' || inputs.case == 'uni_agent')
     uses: ./.github/workflows/ascend_e2e_case.yml
@@ -160,7 +180,10 @@ jobs:
 
   check_verl_omni_trainer_v1_with_vllm_omni_engine:
     needs: prefetch_server_binaries
+    # TEMPORARY: these cases already passed (or need an A2 SoC); skip them on
+    # PR debugging runs so the remaining cases get runner/network bandwidth.
     if: >-
+      github.event_name != 'pull_request' &&
       (github.repository_owner == 'verl-project' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') &&
       (inputs.case == '' || inputs.case == 'all' || inputs.case == 'verl_omni')
     uses: ./.github/workflows/ascend_e2e_case.yml
