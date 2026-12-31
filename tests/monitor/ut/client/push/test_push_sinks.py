@@ -45,7 +45,11 @@ class _MetricsOnlySink(PushSink):
 def test_default_emit_histogram_should_fall_back_to_timer() -> None:
     sink = _MetricsOnlySink()
     sink.emit_histogram("lat", 900, {"a": "1"})
-    assert sink.calls == [("timer", "lat", 900, {"a": "1"})]
+    sink.emit_histogram("agent_episode_duration_seconds", 1.5, {"trainer": "slime"})
+    assert sink.calls == [
+        ("timer", "lat", 900, {"a": "1"}),
+        ("timer", "agent_episode_duration_seconds", 1_500_000.0, {"trainer": "slime"}),
+    ]
 
 
 def test_default_emit_span_should_fall_back_to_duration_timer() -> None:
@@ -55,6 +59,23 @@ def test_default_emit_span_should_fall_back_to_duration_timer() -> None:
         1_000_000,
         3_500_000,
         {"state_lane_id": "replica_0", "seq": [1, 2], "empty": None},
+    )
+    # Agent v2 spans and structured distributed spans skip the metrics-only fallback.
+    sink.emit_span(
+        "trace.agent_episode",
+        1_000_000,
+        3_500_000,
+        {"agent.kind": "episode", "agent.episode_id": "ep-1"},
+    )
+    sink.emit_trace_span(
+        "trace.agent_task",
+        1_000_000,
+        3_500_000,
+        {"custom": "value"},
+        span_context={
+            "trace_id": "0123456789abcdef0123456789abcdef",
+            "span_id": "1111111111111111",
+        },
     )
     assert sink.calls == [
         ("timer", "trace.generate", 2500.0, {"state_lane_id": "replica_0"})

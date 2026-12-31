@@ -329,6 +329,167 @@ def test_histogram_and_trace_keep_native_primitives_when_sink_supports_them(
     client.close()
 
 
+def test_trace_event_with_span_context_routes_cleanly_across_sink_types(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class StructuredTraceSink(FullRecordingSink):
+        def emit_trace_span(
+            self, name, start_ns, end_ns, attributes, *, span_context=None
+        ):
+            self.calls.append(
+                (
+                    "trace_span",
+                    self.metric_name(name),
+                    int(start_ns),
+                    int(end_ns),
+                    dict(attributes),
+                    span_context,
+                )
+            )
+
+    metrics_only: list[RecordingSink] = []
+    custom_span: list[RecordingSink] = []
+    structured: list[RecordingSink] = []
+    _install_driver("fake_metrics_only_mod", metrics_only, sink_cls=RecordingSink)
+    _install_driver("fake_custom_span_mod", custom_span, sink_cls=FullRecordingSink)
+    _install_driver("fake_structured_mod", structured, sink_cls=StructuredTraceSink)
+
+    conf = OmegaConf.create(
+        {
+            "server": {"backend": "push"},
+            "push": {
+                "sinks": [
+                    {
+                        "name": "metrics_only",
+                        "driver": "fake_metrics_only_mod:create_sink",
+                        "prefix": "m",
+                        "streams": ["trace"],
+                    },
+                    {
+                        "name": "custom_span",
+                        "driver": "fake_custom_span_mod:create_sink",
+                        "prefix": "c",
+                        "streams": ["trace"],
+                    },
+                    {
+                        "name": "structured",
+                        "driver": "fake_structured_mod:create_sink",
+                        "prefix": "s",
+                        "streams": ["trace"],
+                    },
+                ]
+            },
+        }
+    )
+    client = create_push_monitor_client(conf)
+    assert client is not None
+
+    span_context = {
+        "trace_id": "0123456789abcdef0123456789abcdef",
+        "span_id": "1111111111111111",
+        "parent_span_id": "2222222222222222",
+        "trace_flags": 1,
+    }
+    try:
+        client.apply_event(
+            {
+                "kind": "trace",
+                "name": "agent_generation",
+                "start_time_ns": 1_000,
+                "end_time_ns": 2_000,
+                "attributes": {"agent.kind": "generation", "agent.episode_id": "ep-1"},
+                "span_context": span_context,
+            }
+        )
+        assert metrics_only[0].calls == []
+        assert len(custom_span[0].calls) == 1
+        assert custom_span[0].calls[0][0:2] == ("span", "c.trace.agent_generation")
+        assert len(structured[0].calls) == 1
+        assert structured[0].calls[0][0:2] == ("trace_span", "s.trace.agent_generation")
+        assert structured[0].calls[0][5] == span_context
+    finally:
+        client.close()
+        for mod in (
+            "fake_metrics_only_mod",
+            "fake_custom_span_mod",
+            "fake_structured_mod",
+        ):
+            sys.modules.pop(mod, None)
+
+
+def test_metric_mapping_on_seconds_histogram_does_not_double_scale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sinks: list[RecordingSink] = []
+    _install_driver("fake_hist_map_mod", sinks, sink_cls=RecordingSink)
+    conf = OmegaConf.create(
+        {
+            "server": {"backend": "push"},
+            "push": {
+                "sinks": [
+                    {
+                        "name": "metrics_only",
+                        "driver": "fake_hist_map_mod:create_sink",
+                        "prefix": "rl",
+                        "streams": ["metric"],
+                        "metric_mapping": [
+                            {
+                                "source": "agent_episode_duration_seconds",
+                                "name": "episode.duration_seconds",
+                                "scale": 1_000_000.0,
+                            },
+                            {
+                                "source": "agent_operation_duration_seconds",
+                                "name": "operation.duration",
+                            },
+                            {
+                                "source": "custom_latency_seconds",
+                                "name": "custom.latency",
+                                "op": "timer",
+                            },
+                        ],
+                    }
+                ]
+            },
+        }
+    )
+    client = create_push_monitor_client(conf)
+    assert client is not None
+    try:
+        client.apply_event(
+            {
+                "kind": "histogram",
+                "name": "agent_episode_duration_seconds",
+                "value": 1.5,
+                "labels": {},
+            }
+        )
+        client.apply_event(
+            {
+                "kind": "histogram",
+                "name": "agent_operation_duration_seconds",
+                "value": 1.5,
+                "labels": {},
+            }
+        )
+        client.apply_event(
+            {
+                "kind": "histogram",
+                "name": "custom_latency_seconds",
+                "value": 1.5,
+                "labels": {},
+            }
+        )
+        assert sinks[0].calls == [
+            ("timer", "rl.episode.duration_seconds", 1_500_000.0, {}),
+            ("timer", "rl.operation.duration", 1_500_000.0, {}),
+            ("timer", "rl.custom.latency", 1_500_000.0, {}),
+        ]
+    finally:
+        client.close()
+        sys.modules.pop("fake_hist_map_mod", None)
+
+
 def test_rollout_emit_fans_out_with_per_sink_prefix(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

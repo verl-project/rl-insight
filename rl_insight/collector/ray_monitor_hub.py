@@ -295,13 +295,15 @@ class MonitorHubActor(MonitorCollector):
 
     def _handle_histogram(self, event: dict[str, Any]) -> None:
         """Observe one sample on a Prometheus histogram from a ``histogram`` event payload."""
+        raw_buckets = event.get("buckets")
+        buckets = tuple(raw_buckets) if raw_buckets is not None else None
         self._registry.distribution(
             event["name"],
             event.get("documentation") or "",
             float(event["value"]),
             {},
             dict(event.get("labels") or {}),
-            buckets=None,
+            buckets=buckets,
         )
 
     def _handle_trace(self, event: dict[str, Any]) -> None:
@@ -309,11 +311,13 @@ class MonitorHubActor(MonitorCollector):
         if not self._trace_collector.enabled:
             return
         attrs = dict(event.get("attributes") or {})
+        span_context = event.get("span_context")
         self._export_trace_span(
             event["name"],
             int(event["start_time_ns"]),
             int(event["end_time_ns"]),
             attrs,
+            span_context=span_context,
         )
 
     def _export_trace_span(
@@ -322,13 +326,24 @@ class MonitorHubActor(MonitorCollector):
         start_time_ns: int,
         end_time_ns: int,
         attributes: dict[str, Any],
+        *,
+        span_context: dict[str, Any] | None = None,
     ) -> None:
-        """Export one root span via OTLP (no-op if collector disabled)."""
+        """Export one span via OTLP (no-op if collector disabled)."""
         if not self._trace_collector.enabled:
+            return
+        if span_context is None:
+            self._trace_collector.record_span(
+                name,
+                start_time_ns,
+                end_time_ns,
+                attributes=attributes,
+            )
             return
         self._trace_collector.record_span(
             name,
             start_time_ns,
             end_time_ns,
             attributes=attributes,
+            span_context=span_context,
         )

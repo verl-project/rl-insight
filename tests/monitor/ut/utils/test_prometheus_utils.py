@@ -74,6 +74,65 @@ def test_metric_registry_should_store_real_samples_when_all_metric_types_are_rec
     assert histogram["monitor_ut_latency_sum"].value == 12
 
 
+def test_metric_registry_should_warn_once_on_mismatched_histogram_buckets(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    registry = prometheus_module.MetricRegistry(namespace="monitor_ut_buckets")
+    with caplog.at_level("WARNING", logger=prometheus_module.logger.name):
+        registry.distribution(
+            "ep_duration",
+            "Duration",
+            1.5,
+            labels={"phase": "train"},
+            buckets=(1.0, 5.0, 1800.0),
+        )
+        registry.distribution(
+            "ep_duration",
+            "Duration",
+            2.0,
+            labels={"phase": "train"},
+            buckets=(1.0, 5.0, 1800.0, float("inf")),
+        )
+        assert not caplog.records
+
+        registry.distribution(
+            "ep_duration",
+            "Duration",
+            3.0,
+            labels={"phase": "train"},
+            buckets=(0.5, 2.0),
+        )
+        registry.distribution(
+            "ep_duration",
+            "Duration",
+            4.0,
+            labels={"phase": "train"},
+            buckets=(0.5, 2.0),
+        )
+
+    warnings = [
+        r.message
+        for r in caplog.records
+        if "already registered with buckets" in r.message
+    ]
+    assert len(warnings) == 1
+    histogram = _samples(next(iter(registry._histograms.values())))
+    assert histogram["monitor_ut_buckets_ep_duration_count"].value == 4
+
+    for bad_buckets in (
+        (),
+        (5.0, 1.0),
+        (1.0, 1.0),
+        (float("inf"), 1.0),
+        (1.0, float("inf"), float("inf")),
+        (float("nan"),),
+        (float("-inf"), 1.0),
+        (True,),
+    ):
+        with pytest.raises(ValueError):
+            registry.distribution("bad_hist", "Bad", 1.0, buckets=bad_buckets)
+
+
 @pytest.mark.parametrize(
     "accept",
     [

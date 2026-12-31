@@ -23,7 +23,7 @@ import os
 import threading
 import time
 import warnings
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -36,7 +36,7 @@ from .hardware import start_hardware_monitor
 from .utils.monitor_config_loader import load_monitor_config
 from .utils import MonitorBackend, MonitorEventKind
 from .utils.constants import MonitorDefaults
-from .utils.protocol import RunContext
+from .utils.protocol import RunContext, normalize_histogram_buckets
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.WARNING)
@@ -291,7 +291,12 @@ def metric_gauge(
 
 
 def metric_histogram(
-    name: str, value: float, documentation: str = "", **labels: Any
+    name: str,
+    value: float,
+    documentation: str = "",
+    *,
+    buckets: Sequence[float] | None = None,
+    **labels: Any,
 ) -> None:
     """Record one sample into a Prometheus histogram.
 
@@ -299,10 +304,11 @@ def metric_histogram(
         name: Metric name.
         value: Observed sample.
         documentation: Help string.
+        buckets: Optional finite upper-bound bucket sequence for the histogram.
         **labels: Extra labels attached to the event.
     """
     doc = documentation or f"Histogram {name}"
-    _emit(MonitorEventKind.HISTOGRAM, name, float(value), doc, labels)
+    _emit(MonitorEventKind.HISTOGRAM, name, float(value), doc, labels, buckets=buckets)
 
 
 def metric_log(
@@ -452,6 +458,7 @@ def trace_span(
     start_time_ns: int,
     end_time_ns: int,
     attributes: Mapping[str, Any],
+    span_context: Mapping[str, Any] | None = None,
 ) -> None:
     """Report one completed span directly through the existing TRACE event path.
 
@@ -468,6 +475,9 @@ def trace_span(
         attributes: Span attributes. Values must be OpenTelemetry scalars (``str``,
             ``bool``, ``int``, ``float``) or homogeneous sequences of them; the
             mapping is copied so later caller mutation does not affect the event.
+        span_context: Optional distributed span identity mapping containing
+            ``trace_id``, ``span_id``, optional ``parent_span_id``, and optional
+            ``trace_flags``.
 
     Note:
         No-op when monitoring is disabled. Init-level labels (``process_id`` and the
@@ -478,6 +488,7 @@ def trace_span(
         start_time_ns=start_time_ns,
         end_time_ns=end_time_ns,
         attributes=attributes,
+        span_context=span_context,
     )
 
 
@@ -607,6 +618,8 @@ def _emit(
     value: float,
     documentation: str,
     labels: dict[str, Any],
+    *,
+    buckets: Sequence[float] | None = None,
 ) -> None:
     """If monitoring is on, forward a Prometheus metric event to the hub.
 
@@ -616,17 +629,20 @@ def _emit(
         value: Sample or increment amount.
         documentation: Help text stored with the series.
         labels: Label dimensions for the observation.
+        buckets: Optional custom histogram bucket boundaries.
     """
     if not _STATE.enabled or _STATE.client is None:
         return
     try:
-        event = {
+        event: dict[str, Any] = {
             "kind": kind,
             "name": name,
             "documentation": documentation,
             "value": value,
             "labels": {**_STATE.labels, **labels},
         }
+        if buckets is not None:
+            event["buckets"] = normalize_histogram_buckets(buckets)
         _STATE.client.apply_event(event)
     except Exception as e:
         logger.error(
@@ -644,15 +660,17 @@ def _emit_trace_span(
     start_time_ns: int,
     end_time_ns: int,
     attributes: Mapping[str, Any],
+    span_context: Mapping[str, Any] | None = None,
     client: Any | None = None,
 ) -> None:
-    """If monitoring is on, send one OTLP root span event (hub may no-op if OTLP is disabled).
+    """If monitoring is on, send one OTLP span event (hub may no-op if OTLP is disabled).
 
     Args:
         name: Span name.
         start_time_ns: Span start (nanoseconds).
         end_time_ns: Span end (nanoseconds).
         attributes: Span attributes; ``process_id`` and init-level labels are merged in before send.
+        span_context: Optional distributed span identity for parent-child linking.
     """
     if client is None and _STATE.enabled:
         client = _STATE.client
@@ -665,13 +683,15 @@ def _emit_trace_span(
             **_STATE.labels,
         }
         merged_attributes.update(attributes)
-        event = {
+        event: dict[str, Any] = {
             "kind": MonitorEventKind.TRACE,
             "name": name,
             "start_time_ns": int(start_time_ns),
             "end_time_ns": int(end_time_ns),
             "attributes": merged_attributes,
         }
+        if span_context is not None:
+            event["span_context"] = dict(span_context)
         client.apply_event(event)
     except Exception as e:
         logger.error(
