@@ -22,6 +22,10 @@ on:
   schedule:
     # 20:00 UTC = 04:00 Asia/Shanghai, after verl's 17/18/19 UTC nightly slots.
     - cron: "0 20 * * *"
+  # TEMPORARY: PR trigger for slime-on-A3 validation; remove after verification.
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       case:
@@ -128,6 +132,7 @@ jobs:
   check_verl_trainer_v1_with_vllm_engine:
     needs: prefetch_server_binaries
     if: >-
+      github.event_name != 'pull_request' &&
       github.repository_owner == 'verl-project' &&
       (inputs.case == '' || inputs.case == 'all' || inputs.case == 'verl_vllm')
     uses: ./.github/workflows/ascend_e2e_case.yml
@@ -145,6 +150,7 @@ jobs:
   check_verl_trainer_v1_with_sglang_engine:
     needs: prefetch_server_binaries
     if: >-
+      github.event_name != 'pull_request' &&
       github.repository_owner == 'verl-project' &&
       (inputs.case == '' || inputs.case == 'all' || inputs.case == 'verl_sglang')
     uses: ./.github/workflows/ascend_e2e_case.yml
@@ -162,6 +168,7 @@ jobs:
   check_agent_loop_trajectory:
     needs: prefetch_server_binaries
     if: >-
+      github.event_name != 'pull_request' &&
       github.repository_owner == 'verl-project' &&
       (inputs.case == '' || inputs.case == 'all' || inputs.case == 'uni_agent')
     uses: ./.github/workflows/ascend_e2e_case.yml
@@ -183,10 +190,10 @@ jobs:
     uses: ./.github/workflows/ascend_e2e_case.yml
     with:
       case_name: slime
-      # slime-ascend's image is built for the A2 (910B) SoC; on A3 it fails
-      # with missing aclnnArange operator JSONs.  Needs the A2 8-NPU pool.
-      runner: linux-aarch64-a2-8
-      image: swr.cn-north-4.myhuaweicloud.com/mindspeed/pr-slime-ascend:main-latest
+      # The published main-latest image is an A2 (910B) build; slime-ascend
+      # also publishes A3 images built from Dockerfile.a3 (full 910_93 ops).
+      runner: linux-aarch64-a3-800i-8
+      image: swr.cn-north-4.myhuaweicloud.com/mindspeed/pr-slime-ascend:main-a3-20261208104456
       shm_size: "16g"
       timeout_minutes: 300
       project: slime
@@ -195,6 +202,7 @@ jobs:
   check_verl_omni_trainer_v1_with_vllm_omni_engine:
     needs: prefetch_server_binaries
     if: >-
+      github.event_name != 'pull_request' &&
       github.repository_owner == 'verl-project' &&
       (inputs.case == '' || inputs.case == 'all' || inputs.case == 'verl_omni')
     uses: ./.github/workflows/ascend_e2e_case.yml
@@ -213,6 +221,7 @@ jobs:
   check_quick_start_demo:
     needs: prefetch_server_binaries
     if: >-
+      github.event_name != 'pull_request' &&
       github.repository_owner == 'verl-project' &&
       (inputs.case == '' || inputs.case == 'all' || inputs.case == 'quick_start_demo')
     uses: ./.github/workflows/ascend_e2e_case.yml
