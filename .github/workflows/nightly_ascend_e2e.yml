@@ -98,10 +98,40 @@ jobs:
             grafana-13.0.0/bin/grafana grafana-13.0.0/conf grafana-13.0.0/public/emails
           tar -czf server-archives/grafana-13.0.0.linux-arm64.tar.gz -C /tmp/graf grafana-13.0.0
           ls -lh server-archives
-      - name: Upload server archives artifact
+      - name: Upload server archives artifact for verl_vllm
         uses: actions/upload-artifact@v4
         with:
-          name: rl-insight-server-archives
+          name: rl-insight-server-archives-verl_vllm
+          path: server-archives/
+          retention-days: 1
+      - name: Upload server archives artifact for verl_sglang
+        uses: actions/upload-artifact@v4
+        with:
+          name: rl-insight-server-archives-verl_sglang
+          path: server-archives/
+          retention-days: 1
+      - name: Upload server archives artifact for uni_agent
+        uses: actions/upload-artifact@v4
+        with:
+          name: rl-insight-server-archives-uni_agent
+          path: server-archives/
+          retention-days: 1
+      - name: Upload server archives artifact for slime
+        uses: actions/upload-artifact@v4
+        with:
+          name: rl-insight-server-archives-slime
+          path: server-archives/
+          retention-days: 1
+      - name: Upload server archives artifact for verl_omni
+        uses: actions/upload-artifact@v4
+        with:
+          name: rl-insight-server-archives-verl_omni
+          path: server-archives/
+          retention-days: 1
+      - name: Upload server archives artifact for quick_start_demo
+        uses: actions/upload-artifact@v4
+        with:
+          name: rl-insight-server-archives-quick_start_demo
           path: server-archives/
           retention-days: 1
 

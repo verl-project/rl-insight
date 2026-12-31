@@ -259,12 +259,16 @@ jobs:
           fi
           if [ ! -d "${ROOT}/weights-MA/Qwen2.5-0.5B-Instruct_torch_dist" ]; then
             echo "Converting Qwen2.5-0.5B-Instruct to Megatron torch_dist..."
-            cd /workspace/slime-ascend
+            cd /workspace/slime-ascend/slime
+            set +u
             source /usr/local/Ascend/ascend-toolkit/set_env.sh || true
             source /usr/local/Ascend/nnal/atb/set_env.sh || true
+            set -u
+            export PYTHONPATH="/workspace/slime-ascend/slime:/workspace/mbridge:/workspace/Megatron-LM:/workspace/sglang/python:/workspace/Megatron-Bridge/src:/workspace/MegatronAdaptor:/workspace/TransformerEngineNPU${PYTHONPATH:+:${PYTHONPATH}}"
+            export ASCEND_RT_VISIBLE_DEVICES="${ASCEND_RT_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7}"
             python3 - <<'PY'
           import sys
-          sys.path.insert(0, "/workspace/slime-ascend")
+          sys.path.insert(0, "/workspace/slime-ascend/slime")
           import slime.utils.external_utils.command_utils as U
           U.convert_checkpoint(
               model_name="Qwen2.5-0.5B-Instruct",
@@ -274,6 +278,7 @@ jobs:
               hf_checkpoint="/home/slime-ascend_CI/slime-ascend/weights/Qwen2.5-0.5B-Instruct",
           )
           PY
+            cd /workspace/slime-ascend
           fi
           if [ ! -f "${ROOT}/datasets/dapo-math-17k/dapo-math-17k.jsonl" ]; then
             echo "Building a small dapo-math-17k JSONL from the GSM8K cache..."
@@ -294,7 +299,7 @@ jobs:
         timeout-minutes: 15
         uses: actions/download-artifact@v4
         with:
-          name: rl-insight-server-archives
+          name: rl-insight-server-archives-${{ inputs.case_name }}
           path: server-archives
 
       - name: Install rl-insight server binaries (Prometheus, Tempo, Grafana)
