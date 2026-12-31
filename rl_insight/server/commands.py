@@ -203,6 +203,11 @@ class ServerCommands:
                 payload = OmegaConf.to_container(raw_job, resolve=True)
                 if not isinstance(payload, Mapping):
                     raise ValueError(f"jobs[{index}] must be an object")
+                job_name = payload.get("job_name")
+                if not isinstance(job_name, str) or not job_name.strip():
+                    raise ValueError(
+                        f"jobs[{index}].job_name must be a non-empty string"
+                    )
                 jobs.append(payload)
         except (OSError, ValueError) as exc:
             print(f"Invalid target file: {exc}", file=sys.stderr)
