@@ -68,7 +68,7 @@ def _log_dir_parser() -> argparse.ArgumentParser:
         "--log-dir",
         type=Path,
         default=None,
-        help="Directory containing persisted RL-Insight data; defaults to ~/.rl-insight/data.",
+        help="Override server.data_dir for persisted data (default: ~/.rl-insight/data).",
     )
     return parser
 
@@ -185,18 +185,26 @@ def _add_server_parser(subparsers: argparse._SubParsersAction) -> None:
 
 def _handle_server_status(args: argparse.Namespace) -> int:
     """Inspect persisted data and print the result."""
+    from .server.commands import ServerCommands
     from .server.runtime import managed_mcp_status
     from .utils.data_inspection import inspect_data_directory, print_summaries
     from .utils.monitor_config_loader import load_server_config_file
 
     try:
         conf = load_server_config_file(args.config)
+        if args.log_dir is not None:
+            ServerCommands._apply_log_dir(conf, args.log_dir)
+        data_dir = ServerCommands._data_dir(conf)
+    except Exception as exc:
+        print(f"Server status failed to load configuration: {exc}", file=sys.stderr)
+        return 1
+
+    try:
         status = managed_mcp_status(conf)
         if status:
             print(status)
     except Exception as exc:
         print(f"Warning: cannot inspect managed MCP: {exc}", file=sys.stderr)
-    data_dir = _resolve_data_dir(args)
     try:
         summaries = inspect_data_directory(data_dir, promtool_bin=args.promtool_bin)
     except (FileNotFoundError, subprocess.CalledProcessError, ValueError) as exc:
@@ -205,14 +213,6 @@ def _handle_server_status(args: argparse.Namespace) -> int:
 
     print_summaries(summaries)
     return 0
-
-
-def _resolve_data_dir(args: argparse.Namespace) -> Path:
-    from .utils.constants import MonitorPaths
-
-    if args.log_dir is None:
-        return (MonitorPaths.STATE_ROOT / "data").resolve()
-    return args.log_dir.expanduser().resolve()
 
 
 if __name__ == "__main__":

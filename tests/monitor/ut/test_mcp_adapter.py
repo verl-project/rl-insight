@@ -332,6 +332,7 @@ def test_gate9_real_process_streamable_http_e2e() -> None:
             ):
                 tool = schemas[name]
                 assert tool["description"].strip()
+                assert tool["inputSchema"]["additionalProperties"] is False
                 fields = tool["inputSchema"]["properties"]
                 assert len(fields) == count
                 assert all(field["description"].strip() for field in fields.values())
@@ -389,6 +390,14 @@ def test_gate9_real_process_streamable_http_e2e() -> None:
                     {"promql": "up", "project": "e2e-proj"},
                     "cannot be combined",
                 ),
+                (12, "list_experiments", {"unknown_arg": None}, "unknown_arg"),
+                (
+                    13,
+                    "query_metrics",
+                    {"metric": "up", "unknown_arg": 1},
+                    "unknown_arg",
+                ),
+                (14, "query_traces", {"prom_url": "ignored"}, "prom_url"),
                 (8, "list_experiments", {"max_response_bytes": 64}, "too small"),
                 (9, "query_traces", {"traceql": "{}", "project": "p"}, "project"),
                 (

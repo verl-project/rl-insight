@@ -478,7 +478,14 @@ def test_managed_mcp_ports_status_ownership_and_stop(tmp_path, capsys):
         stack = runtime_module.StartedStack([service], runtime.state_file, tmp_path)
         runtime_module._write_state(stack, conf)
         config = tmp_path / "config.yaml"
+        conf.server.data_dir = str(tmp_path / "configured")
+        (tmp_path / "configured").mkdir()
         OmegaConf.save(conf, config)
+        assert main(["server", "status", "--config", str(config)]) == 0
+        assert f"127.0.0.1:{conf.mcp.port}/mcp" in capsys.readouterr().out
+        (tmp_path / "configured").rmdir()
+        assert main(["server", "status", "--config", str(config)]) == 1
+        assert str(tmp_path / "configured") in capsys.readouterr().err
         assert (
             main(
                 [

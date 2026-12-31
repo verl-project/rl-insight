@@ -138,12 +138,34 @@ def _create_mcp_server(
 ) -> Any:
     """Create a FastMCP (mcp v1) server delegating all tool calls to *client*."""
     from mcp.server.fastmcp import FastMCP
+    from mcp.server.fastmcp.exceptions import ToolError
     from mcp.server.transport_security import TransportSecuritySettings
+    from mcp.types import Tool
     from pydantic import Field
+
+    class StrictFastMCP(FastMCP):
+        """Reject unknown options before FastMCP can silently discard them."""
+
+        async def list_tools(self) -> list[Tool]:
+            tools = await super().list_tools()
+            for tool in tools:
+                tool.inputSchema["additionalProperties"] = False
+            return tools
+
+        async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+            for tool in await self.list_tools():
+                if tool.name == name:
+                    unknown = arguments.keys() - tool.inputSchema["properties"].keys()
+                    if unknown:
+                        raise ToolError(
+                            f"Unknown arguments for {name}: {', '.join(sorted(unknown))}"
+                        )
+                    break
+            return await super().call_tool(name, arguments)
 
     # Outer _SecurityASGIMiddleware is the single authoritative Host/Origin enforcer;
     # disable FastMCP's internal loopback-only check so outer-authorized LAN hosts pass.
-    mcp = FastMCP(
+    mcp = StrictFastMCP(
         name="rl-insight",
         host=host,
         stateless_http=True,

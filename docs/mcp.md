@@ -88,6 +88,8 @@ startup warns and monitoring continues. Check the service log `logs/mcp.log`
 under the install root. A foreground server also warns if MCP exits later.
 
 Status reports the managed endpoint and PID alongside persisted data.
+Both start and status resolve the data directory from `--log-dir`, then
+`server.data_dir`, then `~/.rl-insight/data`.
 Stop checks the recorded PID, process creation time and command line. It skips
 processes whose identity cannot be verified. Standalone `rl-insight mcp`
 remains independent and accepts `--prom-url` and `--tempo-url` overrides.
@@ -108,7 +110,8 @@ Use the returned names directly. This interface has no offline catalog, disk
 reader, dashboard rendering or write operations.
 
 Read `tools/list` for parameter defaults, units, clamping and incompatible
-options. Check `isError` before decoding compact JSON from the text content.
+options. Unknown argument names are rejected before querying a backend.
+Check `isError` before decoding compact JSON from the text content.
 Inspect `truncated`, `truncation_reasons` and any `partial` flag before drawing
 conclusions. The 32 KiB ceiling applies to MCP tool JSON, excluding the
 transport envelope. Python and the query CLI default to no output byte budget.
