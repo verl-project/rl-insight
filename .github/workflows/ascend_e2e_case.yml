@@ -212,13 +212,14 @@ jobs:
         working-directory: ${{ github.workspace }}/verl-omni-src
         run: |
           python3 -m pip install --no-build-isolation --no-deps --force-reinstall "verl @ git+https://github.com/verl-project/verl.git@$(cat .github/verl_pin.txt)"
-          python3 -m pip install "TransferQueue==0.1.12"
+          python3 -m pip install --index-url https://pypi.org/simple "TransferQueue==0.1.12"
 
       - name: Sync pinned verl-omni NPU stack onto base image
         if: inputs.case_name == 'verl_omni'
         working-directory: ${{ github.workspace }}/verl-omni-src
         timeout-minutes: 150
         run: |
+          export PIP_INDEX_URL=https://pypi.org/simple
           bash tests/npu_smoke/sync_npu_stack.sh
 
       - name: Give verl-omni job a writable home cache
