@@ -27,6 +27,12 @@ on:
   pull_request:
     branches:
       - main
+    # Only run the heavy nightly workflow when its own case code changes, so
+    # small debugging commits (e.g. the runner handshake) do not launch six
+    # training jobs.
+    paths:
+      - "tests/monitor/ascend_nightly/**"
+      - ".github/workflows/ascend_e2e_case.yml"
   workflow_dispatch:
     inputs:
       case:
