@@ -244,53 +244,19 @@ jobs:
           python3 tests/npu_smoke/prepare_model_caches.py "${JOB_HOME}"
           echo "HOME=${JOB_HOME}" >> "${GITHUB_ENV}"
 
-      - name: Download prefetched slime model
-        if: inputs.case_name == 'slime'
-        timeout-minutes: 20
-        uses: actions/download-artifact@v4
-        with:
-          name: rl-insight-slime-model
-          path: slime-model
-
       - name: Prepare or check slime-ascend CI assets
         if: inputs.case_name == 'slime'
         run: |
           set -e
           ROOT=/home/slime-ascend_CI/slime-ascend
           mkdir -p "${ROOT}/weights" "${ROOT}/weights-MA" "${ROOT}/datasets/dapo-math-17k"
-          if [ ! -f "${ROOT}/weights/Qwen2.5-0.5B-Instruct/config.json" ] && [ -f "${GITHUB_WORKSPACE}/slime-model/config.json" ]; then
-            echo "Using prefetched Qwen2.5-0.5B-Instruct model..."
-            cp -a "${GITHUB_WORKSPACE}/slime-model" "${ROOT}/weights/Qwen2.5-0.5B-Instruct"
-          fi
           if [ ! -f "${ROOT}/weights/Qwen2.5-0.5B-Instruct/config.json" ]; then
-            echo "Downloading Qwen2.5-0.5B-Instruct from HuggingFace mirror..."
-            downloaded=0
-            for attempt in 1 2 3 4 5; do
-              if HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" python3 - <<'PY'
-          from huggingface_hub import snapshot_download
-          snapshot_download("Qwen/Qwen2.5-0.5B-Instruct", local_dir="/home/slime-ascend_CI/slime-ascend/weights/Qwen2.5-0.5B-Instruct")
-          PY
-              then
-                downloaded=1
-                break
-              fi
-              echo "Qwen2.5-0.5B download attempt ${attempt} failed; retrying in 10s"
-              sleep 10
+            echo "Downloading Qwen2.5-0.5B-Instruct from ModelScope..."
+            mkdir -p "${ROOT}/weights/Qwen2.5-0.5B-Instruct"
+            base="https://www.modelscope.cn/api/v1/models/Qwen/Qwen2.5-0.5B-Instruct/repo?Revision=master&FilePath="
+            for f in config.json generation_config.json merges.txt model.safetensors tokenizer.json tokenizer_config.json vocab.json; do
+              curl -fL --retry 5 --retry-delay 5 -o "${ROOT}/weights/Qwen2.5-0.5B-Instruct/${f}" "${base}${f}" || exit 1
             done
-            if [ "${downloaded}" -ne 1 ]; then
-              echo "hf-mirror failed; falling back to huggingface.co"
-              if ! HF_ENDPOINT=https://huggingface.co python3 - <<'PY'
-          from huggingface_hub import snapshot_download
-          snapshot_download("Qwen/Qwen2.5-0.5B-Instruct", local_dir="/home/slime-ascend_CI/slime-ascend/weights/Qwen2.5-0.5B-Instruct")
-          PY
-              then
-                echo "snapshot downloads failed; fetching Qwen2.5-0.5B-Instruct files directly from hf-mirror"
-                base="https://hf-mirror.com/Qwen/Qwen2.5-0.5B-Instruct/resolve/main"
-                for f in config.json generation_config.json tokenizer.json tokenizer_config.json vocab.json merges.txt special_tokens_map.json model.safetensors; do
-                  curl -fL --retry 3 --retry-delay 5 -o "${ROOT}/weights/Qwen2.5-0.5B-Instruct/${f}" "${base}/${f}" || exit 1
-                done
-              fi
-            fi
           fi
           if [ ! -d "${ROOT}/weights-MA/Qwen2.5-0.5B-Instruct_torch_dist" ]; then
             echo "Converting Qwen2.5-0.5B-Instruct to Megatron torch_dist..."
