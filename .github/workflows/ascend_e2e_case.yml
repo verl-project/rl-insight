@@ -301,7 +301,8 @@ jobs:
             set -u
             export PYTHONPATH="/workspace/slime-ascend/slime:/workspace/mbridge:/workspace/Megatron-LM:/workspace/sglang/python:/workspace/Megatron-Bridge/src:/workspace/MegatronAdaptor:/workspace/TransformerEngineNPU${PYTHONPATH:+:${PYTHONPATH}}"
             export ASCEND_RT_VISIBLE_DEVICES="${ASCEND_RT_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7}"
-            python3 - <<'PY'
+            set +e
+            python3 - <<'PY' 2>&1 | tee /tmp/slime-convert.log
           import sys
           sys.path.insert(0, "/workspace/slime-ascend/slime")
           import slime.utils.external_utils.command_utils as U
@@ -313,6 +314,13 @@ jobs:
               hf_checkpoint="/home/slime-ascend_CI/slime-ascend/weights/Qwen2.5-0.5B-Instruct",
           )
           PY
+            rc=${PIPESTATUS[0]}
+            if [ "${rc}" -ne 0 ]; then
+              msg="$(grep -v '^[[:space:]]*$' /tmp/slime-convert.log | tail -n 50 | tr '\n' ' ' | sed 's/%/%25/g' | cut -c1-1400)"
+              echo "::error title=slime checkpoint conversion failed::${msg}"
+              exit "${rc}"
+            fi
+            set -e
             cd /workspace/slime-ascend
           fi
           if [ ! -f "${ROOT}/datasets/dapo-math-17k/dapo-math-17k.jsonl" ]; then
