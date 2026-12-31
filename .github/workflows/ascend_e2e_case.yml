@@ -283,7 +283,7 @@ jobs:
             rc=${PIPESTATUS[0]}
             if [ "${rc}" -ne 0 ]; then
               tail -n 120 /tmp/slime-convert.log || true
-              msg="$(grep -iE 'error|traceback|exception|assert|no such|not found|caused by|raise |file "' /tmp/slime-convert.log | grep -v 'time :' | tail -n 35 | tr '\n' ' ' | sed 's/%/%25/g' | cut -c1-1400)"
+              msg="$(grep -iE 'error|exception|assert|no such|not found|caused by|failed' /tmp/slime-convert.log | grep -viE 'error_file|traceback :|time :|elastic|torchrun|site-packages|multiprocessing|error_file' | tail -n 25 | tr '\n' ' ' | sed 's/%/%25/g' | cut -c1-1400)"
               echo "::error title=slime checkpoint conversion failed::${msg}"
               exit "${rc}"
             fi
