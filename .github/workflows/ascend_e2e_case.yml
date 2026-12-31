@@ -244,12 +244,24 @@ jobs:
           python3 tests/npu_smoke/prepare_model_caches.py "${JOB_HOME}"
           echo "HOME=${JOB_HOME}" >> "${GITHUB_ENV}"
 
+      - name: Download prefetched slime model
+        if: inputs.case_name == 'slime'
+        timeout-minutes: 20
+        uses: actions/download-artifact@v4
+        with:
+          name: rl-insight-slime-model
+          path: slime-model
+
       - name: Prepare or check slime-ascend CI assets
         if: inputs.case_name == 'slime'
         run: |
           set -e
           ROOT=/home/slime-ascend_CI/slime-ascend
           mkdir -p "${ROOT}/weights" "${ROOT}/weights-MA" "${ROOT}/datasets/dapo-math-17k"
+          if [ ! -f "${ROOT}/weights/Qwen2.5-0.5B-Instruct/config.json" ] && [ -f "${GITHUB_WORKSPACE}/slime-model/config.json" ]; then
+            echo "Using prefetched Qwen2.5-0.5B-Instruct model..."
+            cp -a "${GITHUB_WORKSPACE}/slime-model" "${ROOT}/weights/Qwen2.5-0.5B-Instruct"
+          fi
           if [ ! -f "${ROOT}/weights/Qwen2.5-0.5B-Instruct/config.json" ]; then
             echo "Downloading Qwen2.5-0.5B-Instruct from HuggingFace mirror..."
             downloaded=0

@@ -83,6 +83,7 @@ jobs:
           tar -xzf /tmp/prometheus.tar.gz -C /tmp/prom
           mkdir -p /tmp/prom-out/prometheus-2.54.1.linux-arm64
           cp /tmp/prom/prometheus-2.54.1.linux-arm64/prometheus /tmp/prom-out/prometheus-2.54.1.linux-arm64/
+          cp /tmp/prom/prometheus-2.54.1.linux-arm64/promtool /tmp/prom-out/prometheus-2.54.1.linux-arm64/
           tar -czf server-archives/prometheus-2.54.1.linux-arm64.tar.gz -C /tmp/prom-out prometheus-2.54.1.linux-arm64
 
           curl -fL --retry 3 --retry-delay 5 -o /tmp/tempo.tar.gz \
@@ -137,6 +138,34 @@ jobs:
         with:
           name: rl-insight-server-archives-quick_start_demo
           path: server-archives/
+          retention-days: 1
+      - name: Download Qwen2.5-0.5B-Instruct for slime
+        if: github.event_name != 'workflow_dispatch' || inputs.case == '' || inputs.case == 'all' || inputs.case == 'slime'
+        run: |
+          set -e
+          mkdir -p slime-model
+          python3 -m pip install --quiet huggingface_hub
+          ok=0
+          for ep in https://huggingface.co https://hf-mirror.com; do
+            if HF_ENDPOINT="$ep" python3 - <<'PY'
+          from huggingface_hub import snapshot_download
+          snapshot_download("Qwen/Qwen2.5-0.5B-Instruct", local_dir="slime-model/Qwen2.5-0.5B-Instruct")
+          PY
+            then
+              echo "downloaded Qwen2.5-0.5B-Instruct from $ep"
+              ok=1
+              break
+            fi
+            echo "model download failed from $ep; trying next endpoint"
+          done
+          [ "$ok" = 1 ]
+          ls -lh slime-model/Qwen2.5-0.5B-Instruct | head
+      - name: Upload slime model artifact
+        if: github.event_name != 'workflow_dispatch' || inputs.case == '' || inputs.case == 'all' || inputs.case == 'slime'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rl-insight-slime-model
+          path: slime-model/Qwen2.5-0.5B-Instruct/
           retention-days: 1
 
   check_verl_trainer_v1_with_vllm_engine:
