@@ -29,6 +29,7 @@ TagMap = Mapping[str, str]
 AttrMap = Mapping[str, Any]
 
 _NS_PER_US = 1000
+_US_PER_SECOND = 1_000_000.0
 
 
 class PushSink(ABC):
@@ -67,10 +68,13 @@ class PushSink(ABC):
         """Record one histogram sample ``value`` for ``name``.
 
         Sinks that support native distributions (e.g. OTLP/Prometheus) override
-        this; the default treats the observation as a timer value, matching the
-        duration histograms verl reports in microseconds.
+        this; the default treats the observation as a timer value. Prometheus
+        duration histograms following the ``*_seconds`` convention are converted
+        from seconds to microseconds, while legacy unitless histograms (such as
+        verl microsecond durations) are forwarded unchanged.
         """
-        self.emit_timer(name, value, tags)
+        value_us = value * _US_PER_SECOND if name.endswith("_seconds") else value
+        self.emit_timer(name, value_us, tags)
 
     def emit_span(
         self,
@@ -86,7 +90,11 @@ class PushSink(ABC):
         backend (e.g. OTLP/Tempo) override this to keep the span structure; the
         default collapses the span to its duration timer so metrics-only
         backends (such as a time-series store) need no tracing dependency.
+        Agent-loop v2 spans (carrying ``agent.kind``) are skipped by this
+        metrics-only fallback to prevent high-cardinality tag leaks.
         """
+        if attributes and attributes.get("agent.kind") is not None:
+            return
         duration_us = max(0, int(end_time_ns) - int(start_time_ns)) / _NS_PER_US
         tags = {
             str(key): str(value)
@@ -94,6 +102,31 @@ class PushSink(ABC):
             if value is not None and isinstance(value, (str, bool, int, float))
         }
         self.emit_timer(name, duration_us, tags)
+
+    def emit_trace_span(
+        self,
+        name: str,
+        start_time_ns: int,
+        end_time_ns: int,
+        attributes: AttrMap,
+        *,
+        span_context: Mapping[str, Any] | None = None,
+    ) -> None:
+        """Record a completed span with optional distributed ``span_context``.
+
+        Tracing sinks override this to preserve caller-supplied parent-child
+        links. Custom sinks that only override :meth:`emit_span` keep receiving
+        spans through that 4-argument hook, while metrics-only sinks inheriting
+        the default timer fallback skip structured spans carrying
+        ``span_context``.
+        """
+        uses_default_emit_span = (
+            type(self).emit_span is PushSink.emit_span
+            and "emit_span" not in self.__dict__
+        )
+        if span_context is not None and uses_default_emit_span:
+            return
+        self.emit_span(name, start_time_ns, end_time_ns, attributes)
 
     def flush(self) -> None:
         """Best-effort flush of any buffered points. Default: no-op."""

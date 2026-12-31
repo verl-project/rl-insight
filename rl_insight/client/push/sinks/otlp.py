@@ -74,15 +74,23 @@ class OtlpSpanSink(PushSink):
             OTLPSpanExporter,
         )
         from opentelemetry.sdk.resources import Resource
-        from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
+        from ....utils.opentelemetry_utils import (
+            ScopedIdGenerator,
+            create_scoped_tracer_provider,
+            record_otel_span,
+        )
+
         self._strip = strip_name_prefix
+        self._id_generator = ScopedIdGenerator()
+        self._record_otel_span = record_otel_span
         self._exporter = exporter or OTLPSpanExporter(
             endpoint=endpoint, headers=dict(headers or {}) or None
         )
-        self._provider = TracerProvider(
-            resource=Resource.create({"service.name": service_name})
+        self._provider = create_scoped_tracer_provider(
+            resource=Resource.create({"service.name": service_name}),
+            id_generator=self._id_generator,
         )
         self._provider.add_span_processor(BatchSpanProcessor(self._exporter))
         self._tracer = self._provider.get_tracer("rl-insight-push")
@@ -104,15 +112,35 @@ class OtlpSpanSink(PushSink):
         end_time_ns: int,
         attributes: Mapping[str, Any],
     ) -> None:
+        self.emit_trace_span(
+            name,
+            start_time_ns,
+            end_time_ns,
+            attributes,
+            span_context=None,
+        )
+
+    def emit_trace_span(
+        self,
+        name: str,
+        start_time_ns: int,
+        end_time_ns: int,
+        attributes: Mapping[str, Any],
+        *,
+        span_context: Mapping[str, Any] | None = None,
+    ) -> None:
         span_name = name
         if self._strip and span_name.startswith(self._strip):
             span_name = span_name[len(self._strip) :]
-        span = self._tracer.start_span(
+        self._record_otel_span(
+            self._tracer,
+            self._id_generator,
             span_name,
+            int(start_time_ns),
+            int(end_time_ns),
             attributes=_clean_attributes(attributes),
-            start_time=int(start_time_ns),
+            span_context=span_context,
         )
-        span.end(end_time=int(end_time_ns))
 
     def flush(self) -> None:
         self._provider.force_flush()

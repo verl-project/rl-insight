@@ -12,24 +12,31 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Agent-loop dashboard protocol and session helpers.
-
-This module owns the metric names, lane IDs, session identity, and hierarchy
-labels consumed by the Agent Loop Trajectory dashboard. Training frameworks
-should adapt their domain objects to :func:`agent_loop_session` instead of
-reimplementing the protocol.
-"""
+"""Frozen Agent Loop Protocol v1 compatibility helpers (deprecated)."""
 
 from __future__ import annotations
 
 import logging
+import sys
 import time
+import warnings
 from dataclasses import dataclass
 from typing import Any
 
-from .api import metric_gauge, trace_span
+from ..api import metric_gauge as _api_metric_gauge
+from ..api import trace_span as _api_trace_span
 
 logger = logging.getLogger(__name__)
+
+
+def _package_metric_gauge():
+    pkg = sys.modules.get("rl_insight.agent_loop")
+    return getattr(pkg, "metric_gauge", _api_metric_gauge)
+
+
+def _package_trace_span():
+    pkg = sys.modules.get("rl_insight.agent_loop")
+    return getattr(pkg, "trace_span", _api_trace_span)
 
 
 def _agent_loop_sess_key(sample: Any, session: Any) -> str:
@@ -43,14 +50,14 @@ def _agent_loop_leaf(sample: Any, session: Any, traj: Any) -> str:
 def agent_loop_lane_id(
     experiment_name: Any, sample: Any, session: Any, traj: Any
 ) -> str:
-    """Return the canonical lane ID for one agent-loop trajectory."""
+    """Return the canonical lane ID for one legacy agent-loop v1 trajectory."""
     return f"experiment={experiment_name}/{_agent_loop_sess_key(sample, session)}/traj={traj}"
 
 
 def _metric_gauge(name: str, value: float, **labels: Any) -> None:
     """Publish one dashboard gauge without breaking the training process."""
     try:
-        metric_gauge(
+        _package_metric_gauge()(
             str(name),
             float(value),
             **{str(key): str(label_value) for key, label_value in labels.items()},
@@ -76,7 +83,7 @@ def _publish_agent_loop_session(
     start_time_ns: int | None = None,
     end_time_ns: int | None = None,
 ) -> None:
-    """Publish dashboard hierarchy gauges for one finalized agent session."""
+    """Publish dashboard hierarchy gauges for one finalized legacy agent session."""
     experiment_name = str(experiment_name)
     sample = str(sample)
     session = str(session)
@@ -145,7 +152,7 @@ def _publish_agent_loop_session(
 
 @dataclass(frozen=True)
 class _AgentLoopSession:
-    """Completed-span state for one agent-loop session."""
+    """Completed-span state for one legacy agent-loop v1 session."""
 
     identity: dict[str, Any]
     start_ns: int
@@ -170,7 +177,7 @@ class _AgentLoopSession:
             start_time_ns=self.start_ns,
             end_time_ns=time.time_ns(),
         )
-        trace_span(
+        _package_trace_span()(
             name="agent_session",
             start_time_ns=self.start_ns,
             end_time_ns=time.time_ns(),
@@ -197,7 +204,17 @@ def agent_loop_session(
     global_steps: Any = None,
     session_id: Any = None,
 ) -> _AgentLoopSession:
-    """Create the shared identity and timestamp for one agent-loop session."""
+    """Create the shared identity and timestamp for one legacy agent-loop v1 session.
+
+    Deprecated: kept for one additional release; use
+    :func:`rl_insight.agent_loop.episode` instead.
+    """
+    warnings.warn(
+        "rl_insight.agent_loop_session is deprecated and kept only for one release; "
+        "use rl_insight.agent_loop.episode instead.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     project = "" if project is None else str(project)
     experiment_name = str(experiment_name)
     sample = str(sample)

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import sys
 import threading
@@ -38,7 +39,7 @@ from .constants import (
     PrometheusScrape,
     prometheus_targets_file_from_config,
 )
-from .protocol import RunContext
+from .protocol import RunContext, normalize_histogram_buckets
 
 logger = logging.getLogger(__file__)
 logger.setLevel(logging.WARNING)
@@ -259,6 +260,11 @@ def start_metrics_http_server(port: int, addr: str = "") -> None:
     start_http_server(port, addr=addr)
 
 
+_DEFAULT_FINITE_BUCKETS = tuple(
+    float(bound) for bound in Histogram.DEFAULT_BUCKETS if not math.isinf(float(bound))
+)
+
+
 class MetricRegistry:
     """Lazy registry of ``prometheus_client`` Counter/Gauge/Histogram objects keyed by metric name + label set."""
 
@@ -273,6 +279,10 @@ class MetricRegistry:
         self._counters: dict[tuple[str, tuple[str, ...]], object] = {}
         self._gauges: dict[tuple[str, tuple[str, ...]], object] = {}
         self._histograms: dict[tuple[str, tuple[str, ...]], object] = {}
+        self._histogram_buckets: dict[
+            tuple[str, tuple[str, ...]], tuple[float, ...]
+        ] = {}
+        self._warned_bucket_mismatch: set[tuple[str, tuple[str, ...]]] = set()
 
     def _get_or_create_counter(
         self, name: str, documentation: str, label_names: tuple[str, ...]
@@ -309,14 +319,15 @@ class MetricRegistry:
         name: str,
         documentation: str,
         label_names: tuple[str, ...],
-        buckets: tuple[float, ...] | None,
+        buckets: Sequence[float] | None,
     ):
         """Return a cached or new ``Histogram`` for ``(name, label_names)`` with optional bucket boundaries."""
         key = (name, label_names)
+        normalized = normalize_histogram_buckets(buckets)
         if key not in self._histograms:
-            kw = {}
-            if buckets is not None:
-                kw["buckets"] = buckets
+            kw: dict[str, Any] = {}
+            if normalized is not None:
+                kw["buckets"] = normalized
             self._histograms[key] = Histogram(
                 name,
                 documentation,
@@ -324,6 +335,22 @@ class MetricRegistry:
                 namespace=self._namespace,
                 subsystem=self._subsystem,
                 **kw,
+            )
+            self._histogram_buckets[key] = (
+                normalized if normalized is not None else _DEFAULT_FINITE_BUCKETS
+            )
+        elif (
+            normalized is not None
+            and normalized != self._histogram_buckets[key]
+            and key not in self._warned_bucket_mismatch
+        ):
+            self._warned_bucket_mismatch.add(key)
+            logger.warning(
+                "[rl-insight] Histogram %r is already registered with buckets %s; "
+                "ignoring mismatched buckets %s.",
+                name,
+                self._histogram_buckets[key],
+                normalized,
             )
         return self._histograms[key]
 
@@ -368,7 +395,7 @@ class MetricRegistry:
         value: float,
         defaults: Mapping[str, Any] | None = None,
         labels: Mapping[str, Any] | None = None,
-        buckets: tuple[float, ...] | None = None,
+        buckets: Sequence[float] | None = None,
     ) -> None:
         """Observe ``value`` on a histogram with merged labels and optional ``buckets``."""
         merged = _merge_labels(defaults, labels)

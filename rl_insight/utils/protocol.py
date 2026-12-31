@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import logging
+import math
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Mapping
@@ -36,6 +38,35 @@ SDK_VERSION_HEADER = "X-RL-Insight-Client-Version"
 
 class InvalidVersionError(ValueError):
     """The peer does not provide a supported RL-Insight version."""
+
+
+def normalize_histogram_buckets(
+    buckets: Sequence[float] | None,
+) -> tuple[float, ...] | None:
+    """Validate and canonicalize histogram finite bucket upper bounds."""
+    if buckets is None:
+        return None
+    normalized: list[float] = []
+    saw_inf = False
+    for raw in buckets:
+        if isinstance(raw, bool):
+            raise ValueError("Histogram buckets must be numeric")
+        bound = float(raw)
+        if math.isnan(bound):
+            raise ValueError("Histogram buckets must not contain NaN")
+        if math.isinf(bound):
+            if bound < 0:
+                raise ValueError("Histogram buckets must not contain -inf")
+            if saw_inf:
+                raise ValueError("Histogram buckets must be strictly increasing")
+            saw_inf = True
+            continue
+        if saw_inf or (normalized and bound <= normalized[-1]):
+            raise ValueError("Histogram buckets must be strictly increasing")
+        normalized.append(bound)
+    if not normalized:
+        raise ValueError("Histogram buckets must contain at least one finite bound")
+    return tuple(normalized)
 
 
 def create_execution_suffix() -> str:

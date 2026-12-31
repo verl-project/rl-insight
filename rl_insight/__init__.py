@@ -51,6 +51,8 @@ def _get_version() -> str:
 
 __version__ = _get_version()
 
+_SUBMODULES = frozenset({"agent_loop"})
+
 _EXPORTS = {
     "agent_loop_session": ".agent_loop",
     "finish": ".api",
@@ -66,11 +68,15 @@ _EXPORTS = {
     "update_prometheus_config": ".utils",
 }
 
-__all__ = list(_EXPORTS) + ["__version__"]
+__all__ = sorted(set(_EXPORTS) | _SUBMODULES) + ["__version__"]
 
 
 def __getattr__(name: str) -> Any:
     """Load public exports on first access."""
+    if name in _SUBMODULES:
+        module = import_module(f".{name}", __name__)
+        globals()[name] = module
+        return module
     module_name = _EXPORTS.get(name)
     if module_name is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
