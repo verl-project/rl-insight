@@ -324,6 +324,23 @@ def test_gate9_real_process_streamable_http_e2e() -> None:
                 t["name"] for t in res_list["result"]["tools"]
             } == {"list_experiments", "query_metrics", "query_traces"}
 
+            schemas = {t["name"]: t for t in res_list["result"]["tools"]}
+            for name, count in (
+                ("list_experiments", 8),
+                ("query_metrics", 17),
+                ("query_traces", 19),
+            ):
+                tool = schemas[name]
+                assert tool["description"].strip()
+                fields = tool["inputSchema"]["properties"]
+                assert len(fields) == count
+                assert all(field["description"].strip() for field in fields.values())
+                assert "32768" in fields["max_response_bytes"]["description"]
+            traces = schemas["query_traces"]["inputSchema"]["properties"]
+            assert "trace_id" in traces["span_offset"]["description"]
+            assert "traceql" in traces["project"]["description"]
+            assert traces["limit"]["default"] is None
+
             st_exp, res_exp = _post_mcp(
                 4,
                 "tools/call",
@@ -373,6 +390,19 @@ def test_gate9_real_process_streamable_http_e2e() -> None:
                     "cannot be combined",
                 ),
                 (8, "list_experiments", {"max_response_bytes": 64}, "too small"),
+                (9, "query_traces", {"traceql": "{}", "project": "p"}, "project"),
+                (
+                    10,
+                    "query_traces",
+                    {"trace_id": "abcdef1234567890", "limit": 3},
+                    "limit",
+                ),
+                (
+                    11,
+                    "query_metrics",
+                    {"discover_pattern": ".*", "max_series": 5},
+                    "max_series",
+                ),
             ):
                 st_err, res_err = _post_mcp(
                     req_id,
@@ -547,3 +577,144 @@ def test_b1_mcp_tool_text_enforces_32kib_hard_cap_with_chinese_records() -> None
         assert len(text.encode("utf-8")) <= DEFAULT_MAX_RESPONSE_BYTES
         parsed = json.loads(text)
         assert parsed["truncated"] is True and parsed["returned_experiments"] < 400
+
+
+@pytest.mark.parametrize(
+    "args", [[], ["query"], ["query", "traces"], ["mcp"], ["server"]]
+)
+def test_help_without_optional_imports(args):
+    result = subprocess.run(
+        [sys.executable, "-S", "-m", "rl_insight.cli", *args, "--help"],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "usage:" in result.stdout
+
+
+def _tool_json(server, name, **kwargs):
+    result = asyncio.run(server.call_tool(name, kwargs))
+    return json.loads((result[0] if isinstance(result, tuple) else result)[0].text)
+
+
+def test_scoped_discovery_empty_and_truncated_results():
+    def handler(path, params):
+        if path == "/api/v1/series":
+            assert params["match[]"] == ['{project="p",experiment_name="e"}']
+            return _json_resp(
+                {
+                    "status": "success",
+                    "data": [{"__name__": "custom_a"}, {"__name__": "custom_b"}],
+                }
+            )
+        if path == "/api/search":
+            return _json_resp({"traces": []})
+        return 503, {}, b"unavailable"
+
+    with _MockBackendServer(handler) as srv:
+        server = _create_mcp_server(
+            QueryClient(prometheus_url=srv.base_url, tempo_url=srv.base_url)
+        )
+        scope = {"project": "p", "experiment_name": "e"}
+        found = _tool_json(
+            server, "query_metrics", discover_pattern="^custom_", limit=1, **scope
+        )
+        assert found["metrics"] == ["custom_a"] and found["truncated"]
+        assert "metric_limit" in found["truncation_reasons"]
+        empty = _tool_json(
+            server, "query_metrics", discover_pattern="^missing", **scope
+        )
+        assert empty["metrics"] == [] and not empty["truncated"]
+        assert _tool_json(server, "query_traces", **scope)["traces"] == []
+        from mcp.server.fastmcp.exceptions import ToolError
+
+        with pytest.raises(ToolError, match="503"):
+            _tool_json(server, "query_metrics", metric="up")
+        with pytest.raises(ToolError, match="503"):
+            _tool_json(server, "query_traces", trace_id="abcdef1234567890")
+
+
+def test_detail_pages_and_unlimited_cli(capsys):
+    trace_id = "abcdef1234567890"
+    spans = [
+        {
+            "traceId": trace_id,
+            "spanId": f"{i:016x}",
+            "name": "训练" * 100,
+            "startTimeUnixNano": str(i + 1),
+            "endTimeUnixNano": str(i + 2),
+            "attributes": [],
+        }
+        for i in reversed(range(215))
+    ]
+
+    def handler(path, params):
+        assert path == f"/api/traces/{trace_id}"
+        return _json_resp({"batches": [{"scopeSpans": [{"spans": spans}]}]})
+
+    with _MockBackendServer(handler) as srv:
+        server = _create_mcp_server(QueryClient(tempo_url=srv.base_url))
+        offset = 0
+        ids = []
+        while offset is not None:
+            page = _tool_json(
+                server,
+                "query_traces",
+                trace_id=trace_id,
+                span_offset=offset,
+                max_spans=200,
+                max_response_bytes=999999,
+            )
+            assert (
+                len(
+                    json.dumps(page, ensure_ascii=False, separators=(",", ":")).encode()
+                )
+                <= 32768
+            )
+            assert page["span_offset"] == offset and page["returned_spans"] > 0
+            ids.extend(s["span_id"] for s in page["spans"])
+            offset = page["next_span_offset"]
+            assert offset is None or offset == len(ids)
+        assert ids == [f"{i:016x}" for i in range(215)]
+        args = [
+            "query",
+            "traces",
+            "--tempo-url",
+            srv.base_url,
+            "--trace-id",
+            trace_id,
+            "--max-spans",
+            "200",
+            "--span-offset",
+            "1",
+        ]
+        assert cli_main(args) == 0
+        out = capsys.readouterr().out
+        assert len(out.encode()) > 32768 and json.loads(out)["next_span_offset"] == 201
+        assert cli_main([*args, "--max-response-bytes", "40000"]) == 0
+        assert 32768 < len(capsys.readouterr().out.encode()) <= 40000
+
+
+def test_cli_yaml_and_flag_precedence(tmp_path, monkeypatch):
+    config = tmp_path / "server.yaml"
+    config.write_text(
+        "prometheus:\n  prometheus_port: 9109\ntempo:\n  query_port: 3222\n"
+    )
+    calls = []
+
+    def serve(**kwargs):
+        calls.append(kwargs)
+        return 0
+
+    monkeypatch.setattr("rl_insight.mcp.server.serve_http", serve)
+    assert (
+        cli_main(
+            ["mcp", "--config", str(config), "--tempo-url", "http://localhost:3333"]
+        )
+        == 0
+    )
+    assert calls[0]["prometheus_url"] == "http://127.0.0.1:9109"
+    assert calls[0]["tempo_url"] == "http://localhost:3333"
+    assert calls[0]["max_response_bytes"] == DEFAULT_MAX_RESPONSE_BYTES

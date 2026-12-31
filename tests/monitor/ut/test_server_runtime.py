@@ -441,3 +441,128 @@ def test_provisioning_uses_direct_sources_and_execution_filters(tmp_path):
                     if t["group"] == "partitionByValues"
                 )
                 assert "experiment_name" in partition["spec"]["options"]["fields"]
+
+
+def test_mcp_opt_in_and_missing_dependency(tmp_path, monkeypatch, capsys):
+    conf = load_server_config_file()
+    monkeypatch.setattr(runtime_module, "find_spec", lambda name: None)
+    assert runtime_module._start_mcp(conf, tmp_path) is None
+    assert not capsys.readouterr().err
+    conf.mcp.enable = True
+    assert runtime_module._start_mcp(conf, tmp_path) is None
+    assert "rl-insight[mcp]" in capsys.readouterr().err
+
+
+def test_managed_mcp_ports_status_ownership_and_stop(tmp_path, capsys):
+    pytest.importorskip("mcp")
+    from rl_insight.cli import main
+
+    conf = load_server_config_file()
+    conf.server.state_file = str(tmp_path / "state.json")
+    conf.mcp.enable = True
+    conf.prometheus.prometheus_port = conf.tempo.query_port = 0
+    runtime = runtime_module.LocalServiceRuntime(conf, tmp_path)
+    runtime._assign_ports()
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        conf.mcp.port = sock.getsockname()[1]
+    service = runtime_module._start_mcp(conf, tmp_path)
+    assert service is not None
+    try:
+        assert service.command[-4:] == [
+            "--prom-url",
+            f"http://127.0.0.1:{conf.prometheus.prometheus_port}",
+            "--tempo-url",
+            f"http://127.0.0.1:{conf.tempo.query_port}",
+        ]
+        stack = runtime_module.StartedStack([service], runtime.state_file, tmp_path)
+        runtime_module._write_state(stack, conf)
+        config = tmp_path / "config.yaml"
+        OmegaConf.save(conf, config)
+        assert (
+            main(
+                [
+                    "server",
+                    "status",
+                    "--config",
+                    str(config),
+                    "--log-dir",
+                    str(tmp_path),
+                ]
+            )
+            == 0
+        )
+        assert f"127.0.0.1:{conf.mcp.port}/mcp" in capsys.readouterr().out
+        # A second launch on an occupied port cannot adopt or stop the listener.
+        assert runtime_module._start_mcp(conf, tmp_path) is None
+        assert "Monitoring continues" in capsys.readouterr().err
+        service.created_at -= 1
+        runtime_module._write_state(stack, conf)
+        assert "skipped" in runtime.stop()[1][0]["status"]
+        assert service.process.poll() is None
+        service.created_at = runtime_module.psutil.Process(
+            service.process.pid
+        ).create_time()
+        runtime_module._write_state(stack, conf)
+        assert runtime.stop()[1][0]["status"] == "stopped"
+        assert service.process.wait(timeout=5) is not None
+    finally:
+        runtime_module._terminate_process(service.process)
+
+
+def test_optional_exit_does_not_stop_monitoring(tmp_path, monkeypatch, capsys):
+    from unittest.mock import Mock
+
+    monitor = runtime_module.StartedService(
+        "prometheus", Mock(), [], tmp_path / "prom.log"
+    )
+    monitor.process.poll.return_value = None
+    mcp = runtime_module.StartedService("mcp", Mock(), [], tmp_path / "mcp.log")
+    mcp.process.poll.return_value = 1
+    stack = runtime_module.StartedStack(
+        [monitor, mcp], tmp_path / "state.json", tmp_path
+    )
+
+    def interrupt(_):
+        assert stack.services == [monitor]
+        raise KeyboardInterrupt
+
+    stopped = []
+    monkeypatch.setattr(runtime_module.time, "sleep", interrupt)
+    monkeypatch.setattr(runtime_module, "stop_started_services", stopped.extend)
+    assert runtime_module.LocalServiceRuntime.wait(stack, attach_logs=False) == 130
+    assert stopped == [monitor]
+    assert "Monitoring continues" in capsys.readouterr().err
+
+
+def test_managed_mcp_spawn_failure_keeps_server_running(tmp_path, monkeypatch, capsys):
+    from unittest.mock import Mock
+
+    conf = load_server_config_file()
+    conf.server.state_file = str(tmp_path / "state.json")
+    conf.mcp.enable = True
+    deps = Mock()
+    deps.check.return_value = deps.missing.return_value = (
+        deps.enabled_services.return_value
+    ) = []
+    runtime = runtime_module.LocalServiceRuntime(conf, tmp_path, deps)
+    monkeypatch.setattr(
+        runtime, "prepare_files", Mock(return_value=Mock(server_config="server.yaml"))
+    )
+    monkeypatch.setattr(runtime_module, "find_spec", lambda name: True)
+    monitor = Mock(pid=12345)
+    monitor.poll.return_value = None
+    spawn = Mock(side_effect=[monitor, RuntimeError("cannot spawn MCP")])
+    monkeypatch.setattr(runtime_module, "_spawn_service", spawn)
+    stack = runtime.start(detach=True, attach_logs=False)
+    assert [call.args[0] for call in spawn.call_args_list] == [
+        "rl-insight-server",
+        "mcp",
+    ]
+    assert [service.process for service in stack.services] == [monitor]
+    assert "cannot spawn MCP" in capsys.readouterr().err
+    monitor.terminate.assert_not_called()
+    assert (
+        runtime_module._read_state(runtime.state_file)["services"][0]["pid"]
+        == monitor.pid
+    )

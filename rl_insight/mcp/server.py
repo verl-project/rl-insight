@@ -5,15 +5,18 @@
 
 """Thin streamable-http MCP server shell delegating all logic to rl_insight.query."""
 
-from __future__ import annotations
-
 import hmac
 import json
 import urllib.parse
 from collections.abc import Iterable
-from typing import Any
+from typing import Annotated, Any
 
-from ..query import DEFAULT_MAX_RESPONSE_BYTES, QueryClient, is_loopback_host
+from ..query import (
+    DEFAULT_MAX_RESPONSE_BYTES,
+    QueryClient,
+    enforce_json_budget,
+    is_loopback_host,
+)
 
 DEFAULT_MCP_HOST = "127.0.0.1"
 DEFAULT_MCP_PORT = 18081
@@ -136,6 +139,7 @@ def _create_mcp_server(
     """Create a FastMCP (mcp v1) server delegating all tool calls to *client*."""
     from mcp.server.fastmcp import FastMCP
     from mcp.server.transport_security import TransportSecuritySettings
+    from pydantic import Field
 
     # Outer _SecurityASGIMiddleware is the single authoritative Host/Origin enforcer;
     # disable FastMCP's internal loopback-only check so outer-authorized LAN hosts pass.
@@ -151,73 +155,286 @@ def _create_mcp_server(
     )
 
     def _call(method: str, bound_locals: dict[str, Any]) -> str:
-        kwargs = {k: v for k, v in bound_locals.items() if k not in {"client", "_call"}}
-        return _dump_compact_json(getattr(client, method)(**kwargs))
+        # Tool locals can include closure variables. Forward only arguments to the client method.
+        kwargs = {
+            k: v
+            for k, v in bound_locals.items()
+            if k not in {"client", "_call"} and v is not None
+        }
+        kwargs["max_response_bytes"] = min(
+            kwargs.get("max_response_bytes", DEFAULT_MAX_RESPONSE_BYTES),
+            DEFAULT_MAX_RESPONSE_BYTES,
+        )
+        payload = getattr(client, method)(**kwargs)
+        return _dump_compact_json(
+            enforce_json_budget(payload, max_bytes=DEFAULT_MAX_RESPONSE_BYTES)
+        )
+
+    Timeout = Annotated[
+        float | None,
+        Field(
+            description="HTTP seconds per request. Defaults to server timeout (normally 15), clamped between 0.5 and that timeout."
+        ),
+    ]
+
+    ByteBudget = Annotated[
+        int | None,
+        Field(
+            description="Positive compact JSON byte budget. Defaults to server cap (at most 32768). Larger values are capped. Too small to fit a result raises an error."
+        ),
+    ]
 
     @mcp.tool(
         name="list_experiments",
         description="Discover distinct (project, experiment_name) pairs from Prometheus and Tempo (read-only).",
     )
     def list_experiments(
-        project: str | None = None,
-        experiment_name: str | None = None,
-        lookback_hours: float = 168.0,
-        start: float | str | None = None,
-        end: float | str | None = None,
-        limit: int = 100,
-        timeout: float | None = None,
-        max_response_bytes: int | None = None,
+        project: Annotated[
+            str | None, Field(description="Exact project label. Omit for all projects.")
+        ] = None,
+        experiment_name: Annotated[
+            str | None,
+            Field(
+                description="Exact experiment name. Omit for all experiments. Include project to disambiguate names."
+            ),
+        ] = None,
+        lookback_hours: Annotated[
+            float,
+            Field(
+                description="Hours before end when start is absent. Defaults to 168, clamped to 0.05–720."
+            ),
+        ] = 168.0,
+        start: Annotated[
+            float | str | None,
+            Field(
+                description="Unix seconds or ISO 8601 (UTC if naive). Must be at or before end. Defaults to end minus lookback."
+            ),
+        ] = None,
+        end: Annotated[
+            float | str | None,
+            Field(
+                description="Unix seconds or ISO 8601 (UTC if naive). Defaults to now for an explicit window."
+            ),
+        ] = None,
+        limit: Annotated[
+            int,
+            Field(
+                description="Maximum experiment pairs, default 100, clamped to 1–500."
+            ),
+        ] = 100,
+        timeout: Timeout = None,
+        max_response_bytes: ByteBudget = None,
     ) -> str:
         return _call("list_experiments", locals())
 
     @mcp.tool(
         name="query_metrics",
-        description="Query Prometheus metrics (read-only). Provide exactly one of 'metric', 'promql', or 'discover_pattern'.",
+        description="Read Prometheus. Prefer metric or experiment-scoped discovery. Provide exactly one of 'metric', 'promql', or 'discover_pattern'.",
     )
     def query_metrics(
-        metric: str | None = None,
-        promql: str | None = None,
-        discover_pattern: str | None = None,
-        project: str | None = None,
-        experiment_name: str | None = None,
-        mode: str | None = None,
-        time: float | str | None = None,
-        start: float | str | None = None,
-        end: float | str | None = None,
-        lookback_seconds: float | None = None,
-        step: float | str | None = None,
-        max_points: int = 120,
-        max_series: int = 20,
-        max_window_seconds: float = 7 * 24 * 3600,
-        limit: int = 100,
-        timeout: float | None = None,
-        max_response_bytes: int | None = None,
+        metric: Annotated[
+            str | None,
+            Field(
+                description="Bare Prometheus name matching [a-zA-Z_:][a-zA-Z0-9_:]*. Omit for promql or discover_pattern."
+            ),
+        ] = None,
+        promql: Annotated[
+            str | None,
+            Field(
+                description="Raw PromQL expression with its own selectors. Excludes metric, discover_pattern, project and experiment_name. Omit for structured queries."
+            ),
+        ] = None,
+        discover_pattern: Annotated[
+            str | None,
+            Field(
+                description="Python regex searched against unique series names. Invalid regex fails. Omit for metric or promql. Use both labels to scope discovery."
+            ),
+        ] = None,
+        project: Annotated[
+            str | None,
+            Field(
+                description="Exact project label. Omit for all projects. Excludes promql."
+            ),
+        ] = None,
+        experiment_name: Annotated[
+            str | None,
+            Field(
+                description="Exact experiment name. Omit for all experiments. Include project to disambiguate names. Excludes promql."
+            ),
+        ] = None,
+        mode: Annotated[
+            str | None,
+            Field(
+                description="instant or range for metric/promql only. Defaults to range with start, end or lookback_seconds, otherwise instant."
+            ),
+        ] = None,
+        time: Annotated[
+            float | str | None,
+            Field(
+                description="Instant evaluation only. Unix seconds or ISO 8601 (UTC if naive), default now. Excludes range options."
+            ),
+        ] = None,
+        start: Annotated[
+            float | str | None,
+            Field(
+                description="Unix seconds or ISO 8601 (UTC if naive). Must be at or before end. Defaults to end minus lookback. Range or discovery only. Unbounded discovery uses backend defaults."
+            ),
+        ] = None,
+        end: Annotated[
+            float | str | None,
+            Field(
+                description="Unix seconds or ISO 8601 (UTC if naive). Defaults to now for an explicit window. Range or discovery only. Unbounded discovery uses backend defaults."
+            ),
+        ] = None,
+        lookback_seconds: Annotated[
+            float | None,
+            Field(
+                description="Seconds before end. Excludes start. Minimum 1, default 3600 for an explicit window. Range or discovery only. Unbounded discovery uses backend defaults."
+            ),
+        ] = None,
+        step: Annotated[
+            float | str | None,
+            Field(
+                description="Range only. Positive seconds or duration with s/m/h/d suffix. Invalid values fail. Computed or raised to respect max_points."
+            ),
+        ] = None,
+        max_points: Annotated[
+            int | None,
+            Field(
+                description="Samples per series for metric or promql, default 120, clamped to 1–500. Excess samples are downsampled."
+            ),
+        ] = None,
+        max_series: Annotated[
+            int | None,
+            Field(
+                description="Instant or range series count, default 20, clamped to 1–100."
+            ),
+        ] = None,
+        max_window_seconds: Annotated[
+            float | None,
+            Field(
+                description="Range or discovery window cap in seconds, default 604800, clamped to 60–604800. Longer windows move start forward."
+            ),
+        ] = None,
+        limit: Annotated[
+            int | None,
+            Field(
+                description="Discovery only. Maximum metric names, default 100, clamped to 1–500."
+            ),
+        ] = None,
+        timeout: Timeout = None,
+        max_response_bytes: ByteBudget = None,
     ) -> str:
         return _call("query_metrics", locals())
 
     @mcp.tool(
         name="query_traces",
-        description="Query Tempo traces by trace_id or TraceQL/filters (read-only).",
+        description="Read Tempo. Choose trace_id detail, raw traceql or structured search filters. Search can be partial. Follow next_span_offset until null for a static trace.",
     )
     def query_traces(
-        trace_id: str | None = None,
-        traceql: str | None = None,
-        project: str | None = None,
-        experiment_name: str | None = None,
-        span_name: str | None = None,
-        trace_segment: str | None = None,
-        global_step: int | None = None,
-        metric_name: str | None = None,
-        service_name: str | None = None,
-        start: float | str | None = None,
-        end: float | str | None = None,
-        lookback_seconds: float | None = None,
-        limit: int = 20,
-        spss: int = 3,
-        max_spans: int = 50,
-        max_attr_chars: int = 256,
-        timeout: float | None = None,
-        max_response_bytes: int | None = None,
+        trace_id: Annotated[
+            str | None,
+            Field(
+                description="16–32 hexadecimal characters for detail. Omit for search. Excludes traceql, search filters, time bounds, limit and spss."
+            ),
+        ] = None,
+        span_offset: Annotated[
+            int | None,
+            Field(
+                description="Detail only. Zero-based span index, default 0. Negative values fail. Beyond the end returns an empty page. Reuse next_span_offset for the same trace_id."
+            ),
+        ] = None,
+        # FastMCP JSON-decodes "{}" to a dict for union annotations. Keep raw TraceQL a string.
+        traceql: str = Field(  # type: ignore[assignment]
+            default=None,
+            description="Raw TraceQL search expression. Excludes trace_id and structured filters. Omit to build a query from filters.",
+        ),
+        project: Annotated[
+            str | None,
+            Field(
+                description="Exact project label. Omit for all projects. Omit for no filter. Excludes traceql and trace_id."
+            ),
+        ] = None,
+        experiment_name: Annotated[
+            str | None,
+            Field(
+                description="Exact experiment name. Omit for all experiments. Include project to disambiguate names. Omit for no filter. Excludes traceql and trace_id."
+            ),
+        ] = None,
+        span_name: Annotated[
+            str | None,
+            Field(
+                description="Exact span name. Omit for no filter. Excludes traceql and trace_id."
+            ),
+        ] = None,
+        trace_segment: Annotated[
+            str | None,
+            Field(
+                description="Exact monitor.trace_segment string. Omit for no filter. Excludes traceql and trace_id."
+            ),
+        ] = None,
+        global_step: Annotated[
+            int | None,
+            Field(
+                description="Integer training step matching span.global_step. Omit for no filter. Excludes traceql and trace_id."
+            ),
+        ] = None,
+        metric_name: Annotated[
+            str | None,
+            Field(
+                description="Exact metric.name from a metric_log span. Omit for no filter. Excludes traceql and trace_id."
+            ),
+        ] = None,
+        service_name: Annotated[
+            str | None,
+            Field(
+                description="Exact resource.service.name string. Omit for no filter. Excludes traceql and trace_id."
+            ),
+        ] = None,
+        start: Annotated[
+            float | str | None,
+            Field(
+                description="Unix seconds or ISO 8601 (UTC if naive). Must be at or before end. Defaults to end minus lookback. Search only. Without a window Tempo chooses the interval."
+            ),
+        ] = None,
+        end: Annotated[
+            float | str | None,
+            Field(
+                description="Unix seconds or ISO 8601 (UTC if naive). Defaults to now for an explicit window. Search only. Without a window Tempo chooses the interval."
+            ),
+        ] = None,
+        lookback_seconds: Annotated[
+            float | None,
+            Field(
+                description="Seconds before end. Excludes start. Minimum 1, default 3600 for an explicit window. Search only. Without a window Tempo chooses the interval."
+            ),
+        ] = None,
+        limit: Annotated[
+            int | None,
+            Field(
+                description="Search only. Maximum traces, default 20, clamped to 1–100."
+            ),
+        ] = None,
+        spss: Annotated[
+            int | None,
+            Field(
+                description="Search only. Requested spans per span set, default 3, clamped to 1–20."
+            ),
+        ] = None,
+        max_spans: Annotated[
+            int | None,
+            Field(
+                description="Detail only. Spans per page, default 50, clamped to 1–200 before byte truncation."
+            ),
+        ] = None,
+        max_attr_chars: Annotated[
+            int,
+            Field(
+                description="Characters per string attribute value, default 256, clamped to 16–4096. Longer values are shortened."
+            ),
+        ] = 256,
+        timeout: Timeout = None,
+        max_response_bytes: ByteBudget = None,
     ) -> str:
         return _call("query_traces", locals())
 
@@ -242,7 +459,7 @@ def create_http_app(
         prometheus_url=prometheus_url,
         tempo_url=tempo_url,
         timeout=timeout,
-        max_response_bytes=max_response_bytes,
+        max_response_bytes=min(max_response_bytes, DEFAULT_MAX_RESPONSE_BYTES),
     )
     mcp = _create_mcp_server(client, host=host, path=path)
     return _SecurityASGIMiddleware(
