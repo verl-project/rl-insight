@@ -415,16 +415,14 @@ jobs:
         working-directory: ${{ github.workspace }}/verl-src
         run: |
           ray stop --force || true
-          extra_args=()
-          if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ]; then
-            # Keep PR debugging runs small; nightly runs keep upstream defaults.
-            extra_args=(
-              data.train_batch_size=8
-              data.max_prompt_length=512
-              data.max_response_length=256
-              actor_rollout_ref.rollout.n=1
-            )
-          fi
+          # Keep the A3 8-NPU smoke fast enough for nightly E2E; upstream
+          # defaults (batch 16, response 2048) take close to an hour here.
+          extra_args=(
+            data.train_batch_size=8
+            data.max_prompt_length=512
+            data.max_response_length=256
+            actor_rollout_ref.rollout.n=1
+          )
           bash tests/special_npu/quick_start/run_qwen3_0_6b_fsdp2_sglang_ascend.sh \
             trainer.logger='["console","rl_insight"]' \
             actor_rollout_ref.rollout.disable_log_stats=False \
@@ -563,26 +561,6 @@ jobs:
             --project "${PROJECT}" \
             --experiment-prefix "${EXPERIMENT_PREFIX}" \
             --report "${REPORT}"
-
-      - name: Dump Grafana diagnostics on verification failure
-        if: failure()
-        run: |
-          echo "proxy env: HTTP_PROXY=${HTTP_PROXY:-} HTTPS_PROXY=${HTTPS_PROXY:-} NO_PROXY=${NO_PROXY:-}"
-          echo "--- grafana log tail ---"
-          tail -n 40 ~/.rl-insight/services/logs/grafana.log 2>/dev/null || true
-          echo "--- grafana config ---"
-          grep -nE "http_port|http_addr|root_url|serve_from_sub_path|data =|plugins =|provisioning =" ~/.rl-insight/services/grafana/grafana.ini 2>/dev/null | head -20 || true
-          echo "--- curl health ---"
-          curl -s -m 5 -o /dev/null -w "health=%{http_code}\n" http://127.0.0.1:3000/api/health || true
-          echo "--- curl ds query ---"
-          curl -s -m 5 -u admin:admin -H "Content-Type: application/json" -d '{}' -o /tmp/dsq.out -w "ds_query=%{http_code}\n" http://127.0.0.1:3000/api/ds/query || true
-          head -c 300 /tmp/dsq.out 2>/dev/null || true
-          echo
-          echo "--- services tree ---"
-          find ~/.rl-insight/services/grafana/13.0.0 -maxdepth 3 -type d 2>/dev/null | head -20 || true
-          msg="$(grep -nE 'http_port|root_url|serve_from_sub_path|data =|plugins =' ~/.rl-insight/services/grafana/grafana.ini 2>/dev/null | tr '\n' ' ' | sed 's/%/%25/g' | cut -c1-700)"
-          echo "::error title=grafana diagnostics::${msg}"
-          exit 1
 
       - name: Stop stack and verify data persisted to disk
         run: |

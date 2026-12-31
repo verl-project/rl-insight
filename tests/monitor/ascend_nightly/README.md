@@ -19,7 +19,7 @@ no A2 runner is configured.
 | `verl_vllm` | verl nightly: `linux-aarch64-a3-800i-16`, `verl:latest-vllm-a3-ubuntu` | `tests/special_npu/quick_start/run_qwen3_0_6b_fsdp2_vllm_ascend.sh` | `verl_trainer_v1_with_vllm_engine` |
 | `verl_sglang` | verl nightly: `linux-aarch64-a3-800i-8`, `verl:latest-sglang-a3-ubuntu` | `tests/special_npu/quick_start/run_qwen3_0_6b_fsdp2_sglang_ascend.sh` | `verl_trainer_v1_with_sglang_engine` |
 | `uni_agent` | `linux-aarch64-a3-800i-8`, `verl:latest-vllm-a3-ubuntu` (current verl A3 image; uni-agent checkout + pinned verl) | standalone `run_uniagent_npu.sh`: `examples/mem_agent/train_mem_agent.sh` + PR #124 NPU diff, launched through `verl.trainer.main_ppo` | `agent_loop_trajectory` |
-| `slime` | slime-ascend `.gitcode` CI image `pr-slime-ascend:main-latest` (run on `linux-aarch64-a3-800i-8` on GitHub) | `tests/tests_npu/nightly_CI/test_qwen2.5_0.5B_short_npu.py` | `slime_training_with_sglang` |
+| `slime` | slime-ascend `.gitcode` CI image `pr-slime-ascend:main-latest` on `linux-aarch64-a2-8` (A2/910B SoC) | `tests/tests_npu/nightly_CI/test_qwen2.5_0.5B_short_npu.py` | `slime_training_with_sglang` |
 | `verl_omni` | verl-omni `npu_smoke.yml`: `linux-aarch64-a2-8`, `pr-verl-omni-a2:v010-vllm030-omni030` | `tests/special_e2e/run_gspo_qwen3_omni_thinker_lora_v1_npu_smoke.sh` (tiny Qwen3-Omni GSPO LoRA V1) | `verl_omni_trainer_v1_with_vllm_omni_engine` |
 | `quick_start_demo` | rl-insight docs quick-start (run on the verl A3 8-NPU image) | standalone `run_quickstart_demo.py` (docs `monitor_demo.py` finite loop) | `quick_start_demo` |
 
@@ -74,10 +74,13 @@ The rl-insight switches appended to upstream commands:
   adapter patch, so the workflow clones slime-ascend main and applies
   `patches/features/rl-insight-adapter.patch` to
   `/workspace/slime-ascend/slime` before running; it also initializes the four
-  proxy env vars that the upstream test unconditionally pops.  No Slime
-  training configuration, dataset conversion, or model conversion is
-  maintained in rl-insight; the upstream test uses the slime-ascend CI cache
-  under `/home/slime-ascend_CI/slime-ascend/`.
+  proxy env vars that the upstream test unconditionally pops.  The workflow
+  uses the slime-ascend CI cache under `/home/slime-ascend_CI/slime-ascend/`
+  when present, and otherwise prepares Qwen2.5-0.5B-Instruct from ModelScope,
+  converts it to Megatron torch_dist, and builds a small dapo-math-17k JSONL
+  from the GSM8K cache.  The slime image is built for the A2 (910B) SoC; on A3
+  it fails with missing `aclnnArange` operator JSONs, so this case requires the
+  A2 8-NPU pool.
 - **verl-omni**: the workflow mirrors the upstream `npu_smoke.yml` setup
   (pinned verl, `sync_npu_stack.sh`, writable HOME cache) and runs the upstream
   `run_gspo_qwen3_omni_thinker_lora_v1_npu_smoke.sh` with appended Hydra
@@ -137,13 +140,12 @@ and include a non-empty reason.
   so no external sandbox credentials are required.  (The old A2 `uniagent`
   image is incompatible with uni-agent main's pinned verl v0.10.0; a working
   A3 image + uni-agent source was validated on the A3 8-NPU pool.)
-- slime case: an A3 8-NPU runner that can pull
+- slime case: an A2 8-NPU runner (`linux-aarch64-a2-8`) that can pull
   `swr.cn-north-4.myhuaweicloud.com/mindspeed/pr-slime-ascend:main-latest`.
   The workflow prepares `/home/slime-ascend_CI/slime-ascend/` when the runner
-  cache is absent (downloads Qwen2.5-0.5B-Instruct, converts it to Megatron
-  torch_dist, and builds a small dapo-math-17k JSONL from the GSM8K cache).
-  The runner still needs outbound access to `hf-mirror.com`/`huggingface.co`
-  and a writable `/home/slime-ascend_CI`.
+  cache is absent (downloads Qwen2.5-0.5B-Instruct from ModelScope, converts it
+  to Megatron torch_dist, and builds a small dapo-math-17k JSONL from the GSM8K
+  cache).  The A2 image fails on A3 with missing `aclnnArange` operator JSONs.
 - verl-omni case: `linux-aarch64-a2-8` runner available to the repository,
   SWR pull access for the verl-omni A2 image, network access for upstream
   `sync_npu_stack.sh` (pip/git builds), and the image's CANN/NPU stack.  The
@@ -169,15 +171,23 @@ and include a non-empty reason.
   pinned verl; `rl_insight.api.trace_span` now lazily initializes in Ray
   task/gateway workers when `RL_INSIGHT_SERVER_URL` is set, so task/turn spans
   are not dropped.
-- The A2 `pr-verl-omni-a2` image fails on A3 with the missing ZerosLike
-  operator JSON (SoC mismatch); no A2 runner is currently configured.
+- `verl_sglang` passed end-to-end on A3 8 with smaller PR/nightly Hydra
+  overrides (`train_batch_size=8`, `max_prompt_length=512`,
+  `max_response_length=256`, `rollout.n=1`); upstream defaults (batch 16,
+  response 2048) took close to an hour on A3.
+- `quick_start_demo` passed end-to-end on A3 8 after including promtool and
+  Grafana's datasource plugin assets.
+- The A2 `pr-slime-ascend` and `pr-verl-omni-a2` images fail on A3 with
+  missing `aclnnArange` / `aclnnInplaceZero` operator JSONs (SoC mismatch);
+  both cases need the A2 8-NPU runner (no A2 runner was configured on
+  2026-12-31, so these two jobs queue).
 - The runners mount `/root/.cache` read-only; jobs set `HF_HOME`,
   `HF_DATASETS_CACHE`, `HF_HUB_CACHE` and `XDG_CACHE_HOME` to a per-job temp
   directory.
 - The runner container has an HTTP proxy; `NO_PROXY` includes localhost.
-- The slime CI asset cache is not present on the A3 runners; the workflow now
-  prepares it.  `hf-mirror.com` can rate-limit (429), so the download retries
-  and falls back to `huggingface.co` and then direct file URLs.
+- The slime CI asset cache is not present on the runners; the workflow now
+  prepares it.  HuggingFace endpoints returned 429/503 from the runners, so the
+  model is downloaded directly from ModelScope instead.
 - `quick_start_demo` verification failed with Grafana `404 plugin.notRegistered`
   when the stripped Grafana archive omitted `public/app/plugins/datasource`;
   including that directory fixes `/api/ds/query`.

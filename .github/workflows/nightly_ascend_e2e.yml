@@ -22,17 +22,6 @@ on:
   schedule:
     # 20:00 UTC = 04:00 Asia/Shanghai, after verl's 17/18/19 UTC nightly slots.
     - cron: "0 20 * * *"
-  # TEMPORARY: run on pull requests while the self-hosted runners are being
-  # configured; remove before merging the final nightly-only version.
-  pull_request:
-    branches:
-      - main
-    # Only run the heavy nightly workflow when its own case code changes, so
-    # small debugging commits (e.g. the runner handshake) do not launch six
-    # training jobs.
-    paths:
-      - "tests/monitor/ascend_nightly/**"
-      - ".github/workflows/ascend_e2e_case.yml"
   workflow_dispatch:
     inputs:
       case:
@@ -60,7 +49,7 @@ on:
         type: string
 
 concurrency:
-  group: nightly-ascend-e2e-${{ github.run_id }}
+  group: nightly-ascend-e2e
   cancel-in-progress: false
 
 permissions:
@@ -69,8 +58,7 @@ permissions:
 jobs:
   prefetch_server_binaries:
     name: prefetch-server-binaries
-    if: >-
-      github.repository_owner == 'verl-project' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    if: github.repository_owner == 'verl-project'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -101,7 +89,6 @@ jobs:
           tar -czf server-archives/grafana-13.0.0.linux-arm64.tar.gz -C /tmp/graf grafana-13.0.0
           ls -lh server-archives
       - name: Upload server archives artifact for verl_vllm
-        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: rl-insight-server-archives-verl_vllm
@@ -114,7 +101,6 @@ jobs:
           path: server-archives/
           retention-days: 1
       - name: Upload server archives artifact for uni_agent
-        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: rl-insight-server-archives-uni_agent
@@ -127,7 +113,6 @@ jobs:
           path: server-archives/
           retention-days: 1
       - name: Upload server archives artifact for verl_omni
-        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: rl-insight-server-archives-verl_omni
@@ -142,11 +127,8 @@ jobs:
 
   check_verl_trainer_v1_with_vllm_engine:
     needs: prefetch_server_binaries
-    # TEMPORARY: these cases already passed (or need an A2 SoC); skip them on
-    # PR debugging runs so the remaining cases get runner/network bandwidth.
     if: >-
-      github.event_name != 'pull_request' &&
-      (github.repository_owner == 'verl-project' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') &&
+      github.repository_owner == 'verl-project' &&
       (inputs.case == '' || inputs.case == 'all' || inputs.case == 'verl_vllm')
     uses: ./.github/workflows/ascend_e2e_case.yml
     with:
@@ -155,7 +137,7 @@ jobs:
       image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/verl/verl:latest-vllm-a3-ubuntu
       shm_size: "160g"
       timeout_minutes: 240
-      steps: ${{ (github.event_name == 'pull_request' && '2') || inputs.steps || '12' }}
+      steps: ${{ inputs.steps || '12' }}
       verl_ref: ${{ inputs.verl_ref || 'main' }}
       project: rl-insight-verl-ascend
       experiment_prefix: verl_ascend_qwen3_0_6b_vllm_ci_${{ github.run_id }}_${{ github.run_attempt }}
@@ -163,28 +145,24 @@ jobs:
   check_verl_trainer_v1_with_sglang_engine:
     needs: prefetch_server_binaries
     if: >-
-      (github.repository_owner == 'verl-project' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') &&
+      github.repository_owner == 'verl-project' &&
       (inputs.case == '' || inputs.case == 'all' || inputs.case == 'verl_sglang')
     uses: ./.github/workflows/ascend_e2e_case.yml
     with:
       case_name: verl_sglang
-      # TEMPORARY: use the 16-NPU pool for PR debugging when 8-NPU runners are busy.
-      runner: ${{ github.event_name == 'pull_request' && 'linux-aarch64-a3-800i-16' || 'linux-aarch64-a3-800i-8' }}
+      runner: linux-aarch64-a3-800i-8
       image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/verl/verl:latest-sglang-a3-ubuntu
       shm_size: "16g"
       timeout_minutes: 240
-      steps: ${{ (github.event_name == 'pull_request' && '2') || inputs.steps || '12' }}
+      steps: ${{ inputs.steps || '12' }}
       verl_ref: ${{ inputs.verl_ref || 'main' }}
       project: rl-insight-verl-ascend
       experiment_prefix: verl_ascend_qwen3_0_6b_sglang_ci_${{ github.run_id }}_${{ github.run_attempt }}
 
   check_agent_loop_trajectory:
     needs: prefetch_server_binaries
-    # TEMPORARY: these cases already passed (or need an A2 SoC); skip them on
-    # PR debugging runs so the remaining cases get runner/network bandwidth.
     if: >-
-      github.event_name != 'pull_request' &&
-      (github.repository_owner == 'verl-project' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') &&
+      github.repository_owner == 'verl-project' &&
       (inputs.case == '' || inputs.case == 'all' || inputs.case == 'uni_agent')
     uses: ./.github/workflows/ascend_e2e_case.yml
     with:
@@ -193,21 +171,21 @@ jobs:
       image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/verl/verl:latest-vllm-a3-ubuntu
       shm_size: "16g"
       timeout_minutes: 240
-      steps: ${{ (github.event_name == 'pull_request' && '2') || inputs.steps || '12' }}
+      steps: ${{ inputs.steps || '12' }}
       project: uni_agent_ascend
       experiment_prefix: mem_agent_qwen3_0_6b_ci_${{ github.run_id }}_${{ github.run_attempt }}
 
   check_slime_training_with_sglang:
     needs: prefetch_server_binaries
     if: >-
-      (github.repository_owner == 'verl-project' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') &&
+      github.repository_owner == 'verl-project' &&
       (inputs.case == '' || inputs.case == 'all' || inputs.case == 'slime')
     uses: ./.github/workflows/ascend_e2e_case.yml
     with:
       case_name: slime
-      # slime-ascend's own CI runs on GitCode with label [self-hosted, slime_ascend, npu=8];
-      # on GitHub we reuse the A3 8-NPU runner pool that can run its A3 arm64 image.
-      runner: ${{ github.event_name == 'pull_request' && 'linux-aarch64-a3-800i-16' || 'linux-aarch64-a3-800i-8' }}
+      # slime-ascend's image is built for the A2 (910B) SoC; on A3 it fails
+      # with missing aclnnArange operator JSONs.  Needs the A2 8-NPU pool.
+      runner: linux-aarch64-a2-8
       image: swr.cn-north-4.myhuaweicloud.com/mindspeed/pr-slime-ascend:main-latest
       shm_size: "16g"
       timeout_minutes: 300
@@ -216,16 +194,15 @@ jobs:
 
   check_verl_omni_trainer_v1_with_vllm_omni_engine:
     needs: prefetch_server_binaries
-    # TEMPORARY: these cases already passed (or need an A2 SoC); skip them on
-    # PR debugging runs so the remaining cases get runner/network bandwidth.
     if: >-
-      github.event_name != 'pull_request' &&
-      (github.repository_owner == 'verl-project' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') &&
+      github.repository_owner == 'verl-project' &&
       (inputs.case == '' || inputs.case == 'all' || inputs.case == 'verl_omni')
     uses: ./.github/workflows/ascend_e2e_case.yml
     with:
       case_name: verl_omni
-      runner: linux-aarch64-a3-800i-8
+      # The A2 vllm-omni image fails on A3 with missing aclnnInplaceZero JSONs;
+      # it needs the A2 8-NPU pool.
+      runner: linux-aarch64-a2-8
       image: swr.cn-north-4.myhuaweicloud.com/mindspeed/pr-verl-omni-a2:v010-vllm030-omni030
       shm_size: "16g"
       timeout_minutes: 300
@@ -236,14 +213,12 @@ jobs:
   check_quick_start_demo:
     needs: prefetch_server_binaries
     if: >-
-      (github.repository_owner == 'verl-project' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') &&
+      github.repository_owner == 'verl-project' &&
       (inputs.case == '' || inputs.case == 'all' || inputs.case == 'quick_start_demo')
     uses: ./.github/workflows/ascend_e2e_case.yml
     with:
       case_name: quick_start_demo
-      # TEMPORARY: quick_start_demo needs no NPU; use the 2-NPU pool for PR
-      # debugging while the 8-NPU runners are busy with training cases.
-      runner: ${{ github.event_name == 'pull_request' && 'linux-aarch64-a3-800i-2' || 'linux-aarch64-a3-800i-8' }}
+      runner: linux-aarch64-a3-800i-8
       image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/verl/verl:latest-vllm-a3-ubuntu
       shm_size: "16g"
       timeout_minutes: 30
