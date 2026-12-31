@@ -252,10 +252,26 @@ jobs:
           mkdir -p "${ROOT}/weights" "${ROOT}/weights-MA" "${ROOT}/datasets/dapo-math-17k"
           if [ ! -f "${ROOT}/weights/Qwen2.5-0.5B-Instruct/config.json" ]; then
             echo "Downloading Qwen2.5-0.5B-Instruct from HuggingFace mirror..."
-            HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" python3 - <<'PY'
+            downloaded=0
+            for attempt in 1 2 3 4 5; do
+              if HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" python3 - <<'PY'
           from huggingface_hub import snapshot_download
           snapshot_download("Qwen/Qwen2.5-0.5B-Instruct", local_dir="/home/slime-ascend_CI/slime-ascend/weights/Qwen2.5-0.5B-Instruct")
           PY
+              then
+                downloaded=1
+                break
+              fi
+              echo "Qwen2.5-0.5B download attempt ${attempt} failed; retrying in 10s"
+              sleep 10
+            done
+            if [ "${downloaded}" -ne 1 ]; then
+              echo "hf-mirror failed; falling back to huggingface.co"
+              HF_ENDPOINT=https://huggingface.co python3 - <<'PY'
+          from huggingface_hub import snapshot_download
+          snapshot_download("Qwen/Qwen2.5-0.5B-Instruct", local_dir="/home/slime-ascend_CI/slime-ascend/weights/Qwen2.5-0.5B-Instruct")
+          PY
+            fi
           fi
           if [ ! -d "${ROOT}/weights-MA/Qwen2.5-0.5B-Instruct_torch_dist" ]; then
             echo "Converting Qwen2.5-0.5B-Instruct to Megatron torch_dist..."
@@ -542,6 +558,26 @@ jobs:
             --project "${PROJECT}" \
             --experiment-prefix "${EXPERIMENT_PREFIX}" \
             --report "${REPORT}"
+
+      - name: Dump Grafana diagnostics on verification failure
+        if: failure()
+        run: |
+          echo "proxy env: HTTP_PROXY=${HTTP_PROXY:-} HTTPS_PROXY=${HTTPS_PROXY:-} NO_PROXY=${NO_PROXY:-}"
+          echo "--- grafana log tail ---"
+          tail -n 40 ~/.rl-insight/services/logs/grafana.log 2>/dev/null || true
+          echo "--- grafana config ---"
+          grep -nE "http_port|http_addr|root_url|serve_from_sub_path|data =|plugins =|provisioning =" ~/.rl-insight/services/grafana/grafana.ini 2>/dev/null | head -20 || true
+          echo "--- curl health ---"
+          curl -s -m 5 -o /dev/null -w "health=%{http_code}\n" http://127.0.0.1:3000/api/health || true
+          echo "--- curl ds query ---"
+          curl -s -m 5 -u admin:admin -H "Content-Type: application/json" -d '{}' -o /tmp/dsq.out -w "ds_query=%{http_code}\n" http://127.0.0.1:3000/api/ds/query || true
+          head -c 300 /tmp/dsq.out 2>/dev/null || true
+          echo
+          echo "--- services tree ---"
+          find ~/.rl-insight/services/grafana/13.0.0 -maxdepth 3 -type d 2>/dev/null | head -20 || true
+          msg="$(grep -nE 'http_port|root_url|serve_from_sub_path|data =|plugins =' ~/.rl-insight/services/grafana/grafana.ini 2>/dev/null | tr '\n' ' ' | sed 's/%/%25/g' | cut -c1-700)"
+          echo "::error title=grafana diagnostics::${msg}"
+          exit 1
 
       - name: Stop stack and verify data persisted to disk
         run: |
