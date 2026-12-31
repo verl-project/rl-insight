@@ -167,7 +167,8 @@ jobs:
     uses: ./.github/workflows/ascend_e2e_case.yml
     with:
       case_name: verl_sglang
-      runner: linux-aarch64-a3-800i-8
+      # TEMPORARY: use the 16-NPU pool for PR debugging when 8-NPU runners are busy.
+      runner: ${{ github.event_name == 'pull_request' && 'linux-aarch64-a3-800i-16' || 'linux-aarch64-a3-800i-8' }}
       image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/verl/verl:latest-sglang-a3-ubuntu
       shm_size: "16g"
       timeout_minutes: 240
@@ -205,7 +206,7 @@ jobs:
       case_name: slime
       # slime-ascend's own CI runs on GitCode with label [self-hosted, slime_ascend, npu=8];
       # on GitHub we reuse the A3 8-NPU runner pool that can run its A3 arm64 image.
-      runner: linux-aarch64-a3-800i-8
+      runner: ${{ github.event_name == 'pull_request' && 'linux-aarch64-a3-800i-16' || 'linux-aarch64-a3-800i-8' }}
       image: swr.cn-north-4.myhuaweicloud.com/mindspeed/pr-slime-ascend:main-latest
       shm_size: "16g"
       timeout_minutes: 300
@@ -239,9 +240,9 @@ jobs:
     uses: ./.github/workflows/ascend_e2e_case.yml
     with:
       case_name: quick_start_demo
-      # TEMPORARY: quick_start_demo needs no NPU; use the smaller A3 pool while
-      # the 8-NPU runners are busy with the remaining training cases.
-      runner: linux-aarch64-a3-800i-4
+      # TEMPORARY: quick_start_demo needs no NPU; use the 2-NPU pool for PR
+      # debugging while the 8-NPU runners are busy with training cases.
+      runner: ${{ github.event_name == 'pull_request' && 'linux-aarch64-a3-800i-2' || 'linux-aarch64-a3-800i-8' }}
       image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/verl/verl:latest-vllm-a3-ubuntu
       shm_size: "16g"
       timeout_minutes: 30
