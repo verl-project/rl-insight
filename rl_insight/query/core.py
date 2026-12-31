@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import math
 import re
 import time as _time
@@ -241,19 +243,40 @@ def _is_metric_log_span(
     return duration_ns == 0 and ("metric.name" in attrs or "metric_name" in attrs)
 
 
+def _tempo_id(value: str, *, trace: bool = False) -> str:
+    """Normalize Tempo hex and OTLP protobuf JSON byte IDs without guessing opaque IDs."""
+    widths = (8, 16) if trace else (8,)
+    if (len(value) == 16 or (trace and len(value) == 32)) and re.fullmatch(
+        r"[0-9a-fA-F]+", value
+    ):
+        return value.lower()
+    if len(value) not in (12, 24) or not value.endswith("="):
+        return value
+    try:
+        raw = base64.b64decode(value, validate=True)
+    except (ValueError, binascii.Error):
+        return value
+    if len(raw) in widths and base64.b64encode(raw).decode("ascii") == value:
+        return raw.hex()
+    return value
+
+
 def _build_span_record(
     sp: Mapping[str, Any],
     *,
     trace_id: str,
     seen_spans: set[tuple[str, str]],
     max_attr_chars: int,
-    default_name: str = "",
     resource_attrs: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any] | None, int]:
     """Deduplicate a Tempo span, decode attributes, compute timing, and build its output dict."""
     is_detail = resource_attrs is not None
-    sp_tid = str(sp.get("traceId") or trace_id) if is_detail else trace_id
-    sp_sid = str(sp.get("spanID") or sp.get("spanId") or "")
+    sp_tid = (
+        _tempo_id(str(sp["traceId"]), trace=True)
+        if is_detail and sp.get("traceId")
+        else trace_id
+    )
+    sp_sid = _tempo_id(str(sp.get("spanID") or sp.get("spanId") or ""))
     if sp_sid:
         span_key = (sp_tid, sp_sid)
         if span_key in seen_spans:
@@ -270,7 +293,7 @@ def _build_span_record(
         if dur_ns == 0 and end_ns > start_ns:
             dur_ns = end_ns - start_ns
         dur_ns = max(0, dur_ns)
-    sp_name = str(sp.get("name") or default_name)
+    sp_name = str(sp.get("name") or "")
     record: dict[str, Any] = {
         "trace_id": sp_tid,
         "span_id": sp_sid,
@@ -282,7 +305,7 @@ def _build_span_record(
         "attributes": attrs,
     }
     if is_detail:
-        record["parent_span_id"] = str(sp.get("parentSpanId") or "")
+        record["parent_span_id"] = _tempo_id(str(sp.get("parentSpanId") or ""))
         record["resource_attributes"] = resource_attrs
     return record, sp_trunc
 
@@ -803,7 +826,7 @@ class QueryClient:
             ):
                 raise ValueError("span_offset must be a non-negative integer")
             return self._get_trace_detail(
-                str(trace_id).strip(),
+                str(trace_id).strip().lower(),
                 span_offset=span_offset or 0,
                 max_spans=_clamp_int(
                     DEFAULT_MAX_SPANS if max_spans is None else max_spans,
@@ -870,7 +893,9 @@ class QueryClient:
         for trace in raw_traces:
             if not isinstance(trace, Mapping):
                 continue
-            tid = str(trace.get("traceID") or trace.get("traceId") or "")
+            tid = _tempo_id(
+                str(trace.get("traceID") or trace.get("traceId") or ""), trace=True
+            )
             root_name = str(trace.get("rootTraceName") or "")
             matched_spans: list[dict[str, Any]] = []
             for span_set in _extract_span_sets(trace):
@@ -887,7 +912,6 @@ class QueryClient:
                         trace_id=tid,
                         seen_spans=seen_spans,
                         max_attr_chars=eff_max_attr_chars,
-                        default_name=root_name,
                     )
                     if rec is not None:
                         attr_truncations += sp_trunc
