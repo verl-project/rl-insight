@@ -100,6 +100,7 @@ jobs:
           tar -czf server-archives/grafana-13.0.0.linux-arm64.tar.gz -C /tmp/graf grafana-13.0.0
           ls -lh server-archives
       - name: Upload server archives artifact for verl_vllm
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: rl-insight-server-archives-verl_vllm
@@ -112,6 +113,7 @@ jobs:
           path: server-archives/
           retention-days: 1
       - name: Upload server archives artifact for uni_agent
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: rl-insight-server-archives-uni_agent
@@ -124,6 +126,7 @@ jobs:
           path: server-archives/
           retention-days: 1
       - name: Upload server archives artifact for verl_omni
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: rl-insight-server-archives-verl_omni

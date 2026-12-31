@@ -428,6 +428,16 @@ jobs:
         working-directory: ${{ github.workspace }}/verl-src
         run: |
           ray stop --force || true
+          extra_args=()
+          if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ]; then
+            # Keep PR debugging runs small; nightly runs keep upstream defaults.
+            extra_args=(
+              data.train_batch_size=8
+              data.max_prompt_length=512
+              data.max_response_length=256
+              actor_rollout_ref.rollout.n=1
+            )
+          fi
           bash tests/special_npu/quick_start/run_qwen3_0_6b_fsdp2_sglang_ascend.sh \
             trainer.logger='["console","rl_insight"]' \
             actor_rollout_ref.rollout.disable_log_stats=False \
@@ -439,6 +449,7 @@ jobs:
             trainer.test_freq=-1 \
             trainer.n_gpus_per_node=8 \
             actor_rollout_ref.actor.ppo_mini_batch_size=8 \
+            "${extra_args[@]}" \
             2>&1 | tee "${GITHUB_WORKSPACE}/train.log"
 
       - name: Fix nvidia_resiliency_ext namespace version for uni-agent
