@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Any
 
-from .budget import DEFAULT_MAX_RESPONSE_BYTES, enforce_json_budget
+from .budget import enforce_json_budget
 from .client import (
     MAX_UPSTREAM_RESPONSE_BYTES,
     PrometheusReadOnlyClient,
@@ -36,7 +36,7 @@ _TRACE_SEARCH_SELECT_CLAUSE = (
     "| select("
     "span.project, span.experiment_name, span.state_lane_id, span.state_name, "
     'span.process_id, span.rank, span.replica, span."monitor.trace_segment", '
-    'span."metric.name", span.metric_name'
+    'span."metric.name", span.metric_name, span.global_step, span."metric.value"'
     ")"
 )
 
@@ -44,6 +44,12 @@ _TRACE_SEARCH_SELECT_CLAUSE = (
 def _quote_ql(value: str) -> str:
     """Escape a string literal for PromQL / TraceQL double-quoted values."""
     return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
+def _reject_conflicts(selector: str, **options: Any) -> None:
+    conflicts = [key for key, value in options.items() if value is not None]
+    if conflicts:
+        raise ValueError(f"{selector} cannot be combined with {', '.join(conflicts)}")
 
 
 def _clamp_int(value: int, lo: int, hi: int) -> int:
@@ -79,6 +85,8 @@ def _resolve_time_range(
     max_window_seconds: float | None = None,
 ) -> tuple[float, float, bool]:
     """Parse ``(start, end, window_clamped)`` from timestamps or lookback."""
+    if start is not None and lookback_seconds is not None:
+        raise ValueError("start cannot be combined with lookback_seconds")
     end_ts = (
         _parse_timestamp(end, field_name="end") if end is not None else _time.time()
     )
@@ -288,7 +296,7 @@ class QueryClient:
         prometheus_url: str = "http://127.0.0.1:9090",
         tempo_url: str = "http://127.0.0.1:3200",
         timeout: float = 15.0,
-        max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
+        max_response_bytes: int | None = None,
         max_upstream_bytes: int = MAX_UPSTREAM_RESPONSE_BYTES,
     ) -> None:
         self.prometheus = PrometheusReadOnlyClient(
@@ -300,18 +308,18 @@ class QueryClient:
         self.max_response_bytes = self._validate_budget(max_response_bytes)
 
     @staticmethod
-    def _validate_budget(value: int) -> int:
-        budget = int(value)
-        if budget <= 0:
+    def _validate_budget(value: int | None) -> int | None:
+        if value is not None and (type(value) is not int or value <= 0):
             raise ValueError(f"max_response_bytes must be positive, got {value!r}")
-        return min(budget, DEFAULT_MAX_RESPONSE_BYTES)
+        return value
 
-    def _resolve_max_bytes(self, override: int | None) -> int:
-        return (
-            self.max_response_bytes
-            if override is None
-            else min(self._validate_budget(override), self.max_response_bytes)
-        )
+    def _resolve_max_bytes(self, override: int | None) -> int | None:
+        budget = self._validate_budget(override)
+        if budget is None:
+            return self.max_response_bytes
+        if self.max_response_bytes is None:
+            return budget
+        return min(budget, self.max_response_bytes)
 
     def list_experiments(
         self,
@@ -469,10 +477,10 @@ class QueryClient:
         end: float | str | None = None,
         lookback_seconds: float | None = None,
         step: float | str | None = None,
-        max_points: int = DEFAULT_MAX_POINTS,
-        max_series: int = DEFAULT_MAX_SERIES,
-        max_window_seconds: float = DEFAULT_MAX_WINDOW_SECONDS,
-        limit: int = 100,
+        max_points: int | None = None,
+        max_series: int | None = None,
+        max_window_seconds: float | None = None,
+        limit: int | None = None,
         timeout: float | None = None,
         max_response_bytes: int | None = None,
     ) -> dict[str, Any]:
@@ -498,6 +506,14 @@ class QueryClient:
                 "'project' and 'experiment_name' cannot be combined with raw 'promql'."
             )
         if provided[0] == "discover_pattern":
+            _reject_conflicts(
+                "discover_pattern",
+                mode=mode,
+                time=time,
+                step=step,
+                max_points=max_points,
+                max_series=max_series,
+            )
             return self._discover_metrics(
                 project=project,
                 experiment_name=experiment_name,
@@ -505,12 +521,15 @@ class QueryClient:
                 start=start,
                 end=end,
                 lookback_seconds=lookback_seconds,
-                max_window_seconds=max_window_seconds,
-                limit=limit,
+                max_window_seconds=DEFAULT_MAX_WINDOW_SECONDS
+                if max_window_seconds is None
+                else max_window_seconds,
+                limit=100 if limit is None else limit,
                 timeout=timeout,
                 max_bytes=eff_max_bytes,
             )
 
+        _reject_conflicts("metric or promql", limit=limit)
         if provided[0] == "metric":
             raw_metric = str(metric).strip()
             if not _BARE_METRIC_RE.match(raw_metric):
@@ -529,10 +548,22 @@ class QueryClient:
             if (start is not None or end is not None or lookback_seconds is not None)
             else "instant"
         )
-        eff_max_series = _clamp_int(max_series, 1, HARD_MAX_SERIES)
-        eff_max_points = _clamp_int(max_points, 1, HARD_MAX_POINTS)
+        eff_max_series = _clamp_int(
+            DEFAULT_MAX_SERIES if max_series is None else max_series, 1, HARD_MAX_SERIES
+        )
+        eff_max_points = _clamp_int(
+            DEFAULT_MAX_POINTS if max_points is None else max_points, 1, HARD_MAX_POINTS
+        )
 
         if inferred_mode == "instant":
+            _reject_conflicts(
+                "instant",
+                start=start,
+                end=end,
+                lookback_seconds=lookback_seconds,
+                step=step,
+                max_window_seconds=max_window_seconds,
+            )
             eval_ts = (
                 _parse_timestamp(time, field_name="time") if time is not None else None
             )
@@ -551,11 +582,14 @@ class QueryClient:
             )
 
         if inferred_mode == "range":
+            _reject_conflicts("range", time=time)
             start_ts, end_ts, window_clamped = _resolve_time_range(
                 start,
                 end,
                 lookback_seconds=lookback_seconds,
-                max_window_seconds=max_window_seconds,
+                max_window_seconds=DEFAULT_MAX_WINDOW_SECONDS
+                if max_window_seconds is None
+                else max_window_seconds,
             )
             truncation_reasons = ["time_window_clamped"] if window_clamped else []
             duration = max(1.0, end_ts - start_ts)
@@ -612,7 +646,7 @@ class QueryClient:
         max_window_seconds: float,
         limit: int,
         timeout: float | None,
-        max_bytes: int,
+        max_bytes: int | None,
     ) -> dict[str, Any]:
         eff_limit = _clamp_int(limit, 1, 500)
         label_parts = _prom_selectors(project, experiment_name)
@@ -666,7 +700,7 @@ class QueryClient:
         max_points: int,
         extra_meta: dict[str, Any],
         truncation_reasons: list[str],
-        max_bytes: int,
+        max_bytes: int | None,
     ) -> dict[str, Any]:
         raw_results = data.get("result")
         result_type = str(data.get("resultType") or "")
@@ -731,9 +765,10 @@ class QueryClient:
         start: float | str | None = None,
         end: float | str | None = None,
         lookback_seconds: float | None = None,
-        limit: int = DEFAULT_TRACE_LIMIT,
-        spss: int = 3,
-        max_spans: int = DEFAULT_MAX_SPANS,
+        limit: int | None = None,
+        spss: int | None = None,
+        max_spans: int | None = None,
+        span_offset: int | None = None,
         max_attr_chars: int = DEFAULT_MAX_ATTR_CHARS,
         timeout: float | None = None,
         max_response_bytes: int | None = None,
@@ -741,18 +776,54 @@ class QueryClient:
         eff_max_bytes = self._resolve_max_bytes(max_response_bytes)
         eff_max_attr_chars = _clamp_int(max_attr_chars, 16, HARD_MAX_ATTR_CHARS)
 
-        if trace_id is not None and str(trace_id).strip():
+        filters = {
+            "project": project,
+            "experiment_name": experiment_name,
+            "span_name": span_name,
+            "trace_segment": trace_segment,
+            "global_step": global_step,
+            "metric_name": metric_name,
+            "service_name": service_name,
+        }
+        if trace_id is not None:
+            if not str(trace_id).strip():
+                raise ValueError("trace_id must not be blank")
+            _reject_conflicts(
+                "trace_id",
+                traceql=traceql,
+                start=start,
+                end=end,
+                lookback_seconds=lookback_seconds,
+                limit=limit,
+                spss=spss,
+                **filters,
+            )
+            if span_offset is not None and (
+                type(span_offset) is not int or span_offset < 0
+            ):
+                raise ValueError("span_offset must be a non-negative integer")
             return self._get_trace_detail(
                 str(trace_id).strip(),
-                max_spans=_clamp_int(max_spans, 1, HARD_MAX_SPANS),
+                span_offset=span_offset or 0,
+                max_spans=_clamp_int(
+                    DEFAULT_MAX_SPANS if max_spans is None else max_spans,
+                    1,
+                    HARD_MAX_SPANS,
+                ),
                 max_attr_chars=eff_max_attr_chars,
                 timeout=timeout,
                 max_bytes=eff_max_bytes,
             )
 
-        eff_limit = _clamp_int(limit, 1, HARD_TRACE_LIMIT)
-        eff_spss = _clamp_int(spss, 1, 20)
-        if traceql and str(traceql).strip():
+        _reject_conflicts("trace search", max_spans=max_spans, span_offset=span_offset)
+        eff_limit = _clamp_int(
+            DEFAULT_TRACE_LIMIT if limit is None else limit, 1, HARD_TRACE_LIMIT
+        )
+        eff_spss = _clamp_int(3 if spss is None else spss, 1, 20)
+        if traceql is not None:
+            if not str(traceql).strip():
+                raise ValueError("traceql must not be blank")
+            _reject_conflicts("traceql", **filters)
             eff_traceql = str(traceql)
         else:
             preds = [
@@ -853,9 +924,10 @@ class QueryClient:
         trace_id: str,
         *,
         max_spans: int,
+        span_offset: int,
         max_attr_chars: int,
         timeout: float | None,
-        max_bytes: int,
+        max_bytes: int | None,
     ) -> dict[str, Any]:
         raw = self.tempo.get_trace(trace_id, timeout=timeout)
         spans_out: list[dict[str, Any]] = []
@@ -890,23 +962,34 @@ class QueryClient:
                         spans_out.append(rec)
 
         truncation_reasons: list[str] = []
-        if len(spans_out) > max_spans:
-            spans_out = spans_out[:max_spans]
+        spans_out.sort(key=lambda span: (span["start_time_ns"], span["span_id"]))
+        end = span_offset + max_spans
+        spans_out = spans_out[span_offset:end]
+        if end < total_spans:
             truncation_reasons.append("max_spans")
         if attr_truncations > 0:
             truncation_reasons.append("attribute_value_truncated")
 
-        return enforce_json_budget(
+        page = enforce_json_budget(
             {
                 "mode": "detail",
                 "trace_id": trace_id,
                 "spans": spans_out,
                 "total_spans": total_spans,
                 "returned_spans": len(spans_out),
-                "partial": len(spans_out) < total_spans,
+                "span_offset": span_offset,
+                "next_span_offset": end if end < total_spans else None,
+                "partial": end < total_spans,
                 "truncated": bool(truncation_reasons),
                 "truncation_reasons": truncation_reasons,
             },
             list_key="spans",
             max_bytes=max_bytes,
         )
+        if "span_offset" not in page or (
+            span_offset < total_spans and not page["spans"]
+        ):
+            raise ValueError(
+                "max_response_bytes too small for trace metadata or one span"
+            )
+        return page
