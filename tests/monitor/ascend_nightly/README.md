@@ -7,9 +7,10 @@ script/test where one exists.  The uni-agent case is the one exception: its
 public NPU CI only runs router inference tests, so `run_uniagent_npu.sh` is a
 standalone script adapted from upstream `examples/mem_agent/train_mem_agent.sh`
 using the NPU changes documented in uni-agent PR #124.  It runs on the current
-`verl:latest-vllm-910b-ubuntu` A2 image rather than the older
+`verl:latest-vllm-a3-ubuntu` image on the A3 8-NPU pool rather than the older
 `uniagent:v0.1.0-verlv0.9.1-a2-vllm` image, whose bundled vLLM is too old for
-uni-agent main's pinned verl release/v0.10.0.
+uni-agent main's pinned verl release/v0.10.0; the A3 pool is available while
+no A2 runner is configured.
 
 ## Cases
 
@@ -17,7 +18,7 @@ uni-agent main's pinned verl release/v0.10.0.
 |---|---|---|---|
 | `verl_vllm` | verl nightly: `linux-aarch64-a3-800i-16`, `verl:latest-vllm-a3-ubuntu` | `tests/special_npu/quick_start/run_qwen3_0_6b_fsdp2_vllm_ascend.sh` | `verl_trainer_v1_with_vllm_engine` |
 | `verl_sglang` | verl nightly: `linux-aarch64-a3-800i-8`, `verl:latest-sglang-a3-ubuntu` | `tests/special_npu/quick_start/run_qwen3_0_6b_fsdp2_sglang_ascend.sh` | `verl_trainer_v1_with_sglang_engine` |
-| `uni_agent` | `linux-aarch64-a2-8`, `verl:latest-vllm-910b-ubuntu` (current verl A2 image; uni-agent checkout + pinned verl) | standalone `run_uniagent_npu.sh`: `examples/mem_agent/train_mem_agent.sh` + PR #124 NPU diff, launched through `verl.trainer.main_ppo` | `agent_loop_trajectory` |
+| `uni_agent` | `linux-aarch64-a3-800i-8`, `verl:latest-vllm-a3-ubuntu` (current verl A3 image; uni-agent checkout + pinned verl) | standalone `run_uniagent_npu.sh`: `examples/mem_agent/train_mem_agent.sh` + PR #124 NPU diff, launched through `verl.trainer.main_ppo` | `agent_loop_trajectory` |
 | `slime` | slime-ascend `.gitcode` CI image `pr-slime-ascend:main-latest` (run on `linux-aarch64-a3-800i-8` on GitHub) | `tests/tests_npu/nightly_CI/test_qwen2.5_0.5B_short_npu.py` | `slime_training_with_sglang` |
 | `verl_omni` | verl-omni `npu_smoke.yml`: `linux-aarch64-a2-8`, `pr-verl-omni-a2:v010-vllm030-omni030` | `tests/special_e2e/run_gspo_qwen3_omni_thinker_lora_v1_npu_smoke.sh` (tiny Qwen3-Omni GSPO LoRA V1) | `verl_omni_trainer_v1_with_vllm_omni_engine` |
 | `quick_start_demo` | rl-insight docs quick-start (run on the verl A3 8-NPU image) | standalone `run_quickstart_demo.py` (docs `monitor_demo.py` finite loop) | `quick_start_demo` |
@@ -25,7 +26,7 @@ uni-agent main's pinned verl release/v0.10.0.
 Upstream image references:
 
 - verl `.github/workflows/nightly_ascend.yml`: `swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/verl/verl:latest-vllm-a3-ubuntu` / `latest-sglang-a3-ubuntu`.
-- uni-agent `.github/workflows/ci-npu.yml` uses `swr.cn-north-4.myhuaweicloud.com/mindspeed/uniagent:v0.1.0-verlv0.9.1-a2-vllm`; this workflow instead uses `swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/verl/verl:latest-vllm-910b-ubuntu` so the pinned verl v0.10.0 matches the bundled vLLM/Ray.  It also patches the image's namespace-only `nvidia_resiliency_ext` package version for Megatron imports in uni-agent workers.
+- uni-agent `.github/workflows/ci-npu.yml` uses `swr.cn-north-4.myhuaweicloud.com/mindspeed/uniagent:v0.1.0-verlv0.9.1-a2-vllm`; this workflow instead uses `swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/verl/verl:latest-vllm-a3-ubuntu` on the A3 8-NPU pool so the pinned verl v0.10.0 matches the bundled vLLM/Ray and the current runner inventory.  It also patches the image's namespace-only `nvidia_resiliency_ext` package version for Megatron imports in uni-agent workers.
 - slime-ascend `.gitcode/workflows/pr-pipeline-slime-ascend.yml`: `swr.cn-north-4.myhuaweicloud.com/mindspeed/pr-slime-ascend:main-latest`.
 - verl-omni `.github/workflows/npu_smoke.yml`: `swr.cn-north-4.myhuaweicloud.com/mindspeed/pr-verl-omni-a2:v010-vllm030-omni030` (the workflow also runs upstream `tests/npu_smoke/sync_npu_stack.sh` to install the pinned NPU stack, as its own CI does).
 
@@ -128,22 +129,55 @@ and include a non-empty reason.
 - verl cases: verl Ascend runner group available to `verl-project/rl-insight`
   (`linux-aarch64-a3-800i-16` and `linux-aarch64-a3-800i-8`), SWR pull access,
   and the runner's ModelScope caches for Qwen3-0.6B and GSM8K.
-- uni-agent case: `linux-aarch64-a2-8` runner available to the repository, SWR
-  pull access for the uni-agent image, Qwen3-0.6B in the ModelScope cache or
-  `/root/.cache/huggingface/hub/`, and the raw GSM8K cache under
+- uni-agent case: an A3 8-NPU runner available to the repository, SWR pull
+  access for `verl:latest-vllm-a3-ubuntu`, Qwen3-0.6B in the ModelScope cache,
+  and the raw GSM8K cache under
   `/root/.cache/modelscope/dataset/openai/gsm8k` (or pass
   `--train-file`/`--val-file`).  The script uses the local mem_agent sandbox,
-  so no external sandbox credentials are required.
+  so no external sandbox credentials are required.  (The old A2 `uniagent`
+  image is incompatible with uni-agent main's pinned verl v0.10.0; a working
+  A3 image + uni-agent source was validated on the A3 8-NPU pool.)
 - slime case: an A3 8-NPU runner that can pull
-  `swr.cn-north-4.myhuaweicloud.com/mindspeed/pr-slime-ascend:main-latest` and
-  exposes the slime-ascend CI asset cache (`/home/slime-ascend_CI/slime-ascend/`:
-  Qwen2.5-0.5B-Instruct HF + Megatron weights and dapo-math-17k).  If the
-  GitHub runner does not mount this cache, the job stops at the explicit
-  "Check slime-ascend CI assets" step.
+  `swr.cn-north-4.myhuaweicloud.com/mindspeed/pr-slime-ascend:main-latest`.
+  The workflow prepares `/home/slime-ascend_CI/slime-ascend/` when the runner
+  cache is absent (downloads Qwen2.5-0.5B-Instruct, converts it to Megatron
+  torch_dist, and builds a small dapo-math-17k JSONL from the GSM8K cache).
+  The runner still needs outbound access to `hf-mirror.com`/`huggingface.co`
+  and a writable `/home/slime-ascend_CI`.
 - verl-omni case: `linux-aarch64-a2-8` runner available to the repository,
   SWR pull access for the verl-omni A2 image, network access for upstream
-  `sync_npu_stack.sh` (pip/git builds), and the image's CANN/NPU stack.
-- quick_start_demo case: no NPU workload; uses the verl A3 8-NPU image runner
-  so Python/Ray/rl-insight are available.
+  `sync_npu_stack.sh` (pip/git builds), and the image's CANN/NPU stack.  The
+  A2 image fails on the A3 910_93 SoC with `aclnnInplaceZero_1_ZerosLikeAiCore`
+  JSON missing, so verl-omni still needs an A2 runner (or an A3-compatible
+  vllm-omni stack).
+- quick_start_demo case: no NPU workload; uses the verl A3 image runner so
+  Python/Ray/rl-insight are available.
 - all cases: the job container can download Prometheus/Tempo/Grafana release
-  archives (or the runner caches them under `~/.rl-insight/services`).
+  archives (or the runner caches them under `~/.rl-insight/services`).  The
+  workflow prefetches stripped arm64 archives on a GitHub-hosted runner and
+  passes one artifact per case to the self-hosted job; Grafana must include
+  `public/app/plugins/datasource` so `/api/ds/query` can register Prometheus
+  and Tempo plugins.
+
+## Real-runner findings (2026-12-31)
+
+- A3 `linux-aarch64-a3-800i-{2,4,8,16}` handshake jobs all passed.
+- `verl_vllm` passed end-to-end on A3 16 (2-step PR run and 12-step run,
+  including persisted and restored-data verification) after pointing the
+  HuggingFace cache at a writable directory and prefetching server binaries.
+- `uni_agent` passed end-to-end on A3 8 with the A3 vLLM image and uni-agent's
+  pinned verl; `rl_insight.api.trace_span` now lazily initializes in Ray
+  task/gateway workers when `RL_INSIGHT_SERVER_URL` is set, so task/turn spans
+  are not dropped.
+- The A2 `pr-verl-omni-a2` image fails on A3 with the missing ZerosLike
+  operator JSON (SoC mismatch); no A2 runner is currently configured.
+- The runners mount `/root/.cache` read-only; jobs set `HF_HOME`,
+  `HF_DATASETS_CACHE`, `HF_HUB_CACHE` and `XDG_CACHE_HOME` to a per-job temp
+  directory.
+- The runner container has an HTTP proxy; `NO_PROXY` includes localhost.
+- The slime CI asset cache is not present on the A3 runners; the workflow now
+  prepares it.  `hf-mirror.com` can rate-limit (429), so the download retries
+  and falls back to `huggingface.co` and then direct file URLs.
+- `quick_start_demo` verification failed with Grafana `404 plugin.notRegistered`
+  when the stripped Grafana archive omitted `public/app/plugins/datasource`;
+  including that directory fixes `/api/ds/query`.
