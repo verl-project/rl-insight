@@ -197,11 +197,15 @@ jobs:
       - name: Prepare uni-agent environment (same as uni-agent ci-npu)
         if: inputs.case_name == 'uni_agent'
         run: |
-          python3 -m pip install --no-deps -e ./uni-agent-src/verl
-          python3 -m pip install "TransferQueue==0.1.12"
-          python3 -c "import verl; print('verl', getattr(verl, '__version__', 'unknown'), verl.__file__)"
-          ls -la /root/.cache/huggingface/hub/ | head -20
-          ls -la /root/.cache/modelscope/dataset/openai/gsm8k/ 2>/dev/null | head -10 || true
+          set +e
+          output="$({             python3 -m pip install --no-deps -e ./uni-agent-src/verl;             python3 -m pip install "TransferQueue==0.1.12";             python3 -c "import verl; print('verl', getattr(verl, '__version__', 'unknown'), verl.__file__)";             ls -la /root/.cache/huggingface/hub/ 2>/dev/null | head -20 || true;             ls -la /root/.cache/modelscope/dataset/openai/gsm8k/ 2>/dev/null | head -10 || true;           } 2>&1)"
+          rc=$?
+          printf '%s\n' "${output}"
+          if [ "${rc}" -ne 0 ]; then
+            msg="$(printf '%s' "${output}" | tail -n 15 | tr '\n' ' ' | sed 's/%/%25/g' | cut -c1-1400)"
+            echo "::error title=uni-agent environment preparation failed::${msg}"
+            exit "${rc}"
+          fi
 
       - name: Install pinned verl over image stack (verl-omni)
         if: inputs.case_name == 'verl_omni'
@@ -233,23 +237,38 @@ jobs:
       - name: Check slime-ascend CI assets
         if: inputs.case_name == 'slime'
         run: |
-          test -d /workspace/slime-ascend/slime
-          for path in \
-            /home/slime-ascend_CI/slime-ascend/weights/Qwen2.5-0.5B-Instruct \
-            /home/slime-ascend_CI/slime-ascend/weights-MA/Qwen2.5-0.5B-Instruct_torch_dist \
-            /home/slime-ascend_CI/slime-ascend/datasets/dapo-math-17k/dapo-math-17k.jsonl; do
-            ls -ld "${path}"
-          done
+          set +e
+          output="$({             test -d /workspace/slime-ascend/slime;             for path in \
+              /home/slime-ascend_CI/slime-ascend/weights/Qwen2.5-0.5B-Instruct \
+              /home/slime-ascend_CI/slime-ascend/weights-MA/Qwen2.5-0.5B-Instruct_torch_dist \
+              /home/slime-ascend_CI/slime-ascend/datasets/dapo-math-17k/dapo-math-17k.jsonl; do
+              ls -ld "${path}"; \
+            done;           } 2>&1)"
+          rc=$?
+          printf '%s\n' "${output}"
+          if [ "${rc}" -ne 0 ]; then
+            msg="$(printf '%s' "${output}" | tail -n 15 | tr '\n' ' ' | sed 's/%/%25/g' | cut -c1-1400)"
+            echo "::error title=slime-ascend CI assets check failed::${msg}"
+            exit "${rc}"
+          fi
 
       - name: Install rl-insight server binaries (Prometheus, Tempo, Grafana)
         timeout-minutes: 20
         run: |
+          set +e
+          install_output=""
+          rc=1
           for attempt in 1 2 3; do
-            if rl-insight server install; then
+            install_output="$(rl-insight server install 2>&1)"
+            rc=$?
+            printf '%s\n' "${install_output}"
+            if [ "${rc}" -eq 0 ]; then
               break
             fi
-            echo "rl-insight server install failed (attempt ${attempt}/3)"
+            echo "rl-insight server install failed (attempt ${attempt}/3, rc=${rc})"
             if [ "${attempt}" = "3" ]; then
+              msg="$(printf '%s' "${install_output}" | tail -n 20 | tr '\n' ' ' | sed 's/%/%25/g' | cut -c1-1400)"
+              echo "::error title=rl-insight server install failed::${msg}"
               exit 1
             fi
             sleep 10
@@ -298,11 +317,16 @@ jobs:
         if: inputs.case_name == 'verl_vllm' || inputs.case_name == 'verl_sglang'
         working-directory: ${{ github.workspace }}/verl-src
         run: |
-          ln -sfn /root/.cache/modelscope/hub/models "${HOME}/models"
-          ls -l "${HOME}/models/Qwen/Qwen3-0.6B/config.json"
-          python3 examples/data_preprocess/gsm8k.py \
-            --local_dataset_path "${HOME}/.cache/modelscope/dataset/openai/gsm8k"
-          ls -lh "${HOME}/data/gsm8k/train.parquet" "${HOME}/data/gsm8k/test.parquet"
+          set +e
+          output="$({             ln -sfn /root/.cache/modelscope/hub/models "${HOME}/models";             ls -l "${HOME}/models/Qwen/Qwen3-0.6B/config.json";             python3 examples/data_preprocess/gsm8k.py \
+              --local_dataset_path "${HOME}/.cache/modelscope/dataset/openai/gsm8k";             ls -lh "${HOME}/data/gsm8k/train.parquet" "${HOME}/data/gsm8k/test.parquet";           } 2>&1)"
+          rc=$?
+          printf '%s\n' "${output}"
+          if [ "${rc}" -ne 0 ]; then
+            msg="$(printf '%s' "${output}" | tail -n 15 | tr '\n' ' ' | sed 's/%/%25/g' | cut -c1-1400)"
+            echo "::error title=verl asset preparation failed::${msg}"
+            exit "${rc}"
+          fi
 
       - name: Run upstream verl Qwen3-0.6B GRPO FSDP2+vLLM with rl-insight switches
         if: inputs.case_name == 'verl_vllm'
