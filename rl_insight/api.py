@@ -473,6 +473,11 @@ def trace_span(
         No-op when monitoring is disabled. Init-level labels (``process_id`` and the
         ``init`` labels) are merged in by the shared emit helper.
     """
+    # Some callers (e.g. uni-agent's Ray task/gateway workers) emit spans from
+    # processes that never called ``rl_insight.init()``.  Lazily initialize when
+    # a server URL is configured so those spans are not silently dropped.
+    if not _STATE.enabled and os.getenv("RL_INSIGHT_SERVER_URL"):
+        init()
     _emit_trace_span(
         name=name,
         start_time_ns=start_time_ns,

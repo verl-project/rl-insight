@@ -5169,30 +5169,6 @@
                       "spec": {
                         "editorMode": "code",
                         "exemplar": true,
-                        "expr": "vllm:num_requests_swapped{model_name=~\"$vllm_model_name\", engine=~\"$workerid\", replica=~\"$replica\",project=~\"${project:regex}\",experiment_name=~\"${experiment_name:regex}\"}",
-                        "interval": "",
-                        "legendFormat": "{{experiment_name}} / Num Swapped - {{model_name}} - {{engine}} -  replica {{replica}}",
-                        "queryType": "randomWalk",
-                        "range": true
-                      },
-                      "labels": {
-                        "grafana.app/export-label": "prometheus-1"
-                      }
-                    },
-                    "refId": "B",
-                    "hidden": false
-                  }
-                },
-                {
-                  "kind": "PanelQuery",
-                  "spec": {
-                    "query": {
-                      "kind": "DataQuery",
-                      "group": "prometheus",
-                      "version": "v0",
-                      "spec": {
-                        "editorMode": "code",
-                        "exemplar": true,
                         "expr": "vllm:num_requests_waiting{model_name=~\"$vllm_model_name\", engine=~\"$workerid\", replica=~\"$replica\",project=~\"${project:regex}\",experiment_name=~\"${experiment_name:regex}\"}",
                         "interval": "",
                         "legendFormat": "{{experiment_name}} / Num Waiting - {{model_name}} - {{engine}} - replica {{replica}}",
