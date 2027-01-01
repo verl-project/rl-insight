@@ -19,7 +19,7 @@ no A2 runner is configured.
 | `verl_vllm` | verl nightly: `linux-aarch64-a3-800i-16`, `verl:latest-vllm-a3-ubuntu` | `tests/special_npu/quick_start/run_qwen3_0_6b_fsdp2_vllm_ascend.sh` | `verl_trainer_v1_with_vllm_engine` |
 | `verl_sglang` | verl nightly: `linux-aarch64-a3-800i-8`, `verl:latest-sglang-a3-ubuntu` | `tests/special_npu/quick_start/run_qwen3_0_6b_fsdp2_sglang_ascend.sh` | `verl_trainer_v1_with_sglang_engine` |
 | `uni_agent` | `linux-aarch64-a3-800i-8`, `verl:latest-vllm-a3-ubuntu` (current verl A3 image; uni-agent checkout + pinned verl) | standalone `run_uniagent_npu.sh`: `examples/mem_agent/train_mem_agent.sh` + PR #124 NPU diff, launched through `verl.trainer.main_ppo` | `agent_loop_trajectory` |
-| `slime` | slime-ascend `.gitcode` CI image `pr-slime-ascend:main-latest` on `linux-aarch64-a2-8` (A2/910B SoC) | `tests/tests_npu/nightly_CI/test_qwen2.5_0.5B_short_npu.py` | `slime_training_with_sglang` |
+| `slime` | `linux-aarch64-a3-800i-8`, `pr-slime-ascend:main-a3-20261208104456` (slime-ascend A3 build; `main-latest` is an A2 build) | `tests/tests_npu/nightly_CI/test_qwen2.5_0.5B_short_npu.py` | `slime_training_with_sglang` |
 | `verl_omni` | verl-omni `npu_smoke.yml`: `linux-aarch64-a2-8`, `pr-verl-omni-a2:v010-vllm030-omni030` | `tests/special_e2e/run_gspo_qwen3_omni_thinker_lora_v1_npu_smoke.sh` (tiny Qwen3-Omni GSPO LoRA V1) | `verl_omni_trainer_v1_with_vllm_omni_engine` |
 | `quick_start_demo` | rl-insight docs quick-start (run on the verl A3 8-NPU image) | standalone `run_quickstart_demo.py` (docs `monitor_demo.py` finite loop) | `quick_start_demo` |
 
@@ -78,9 +78,10 @@ The rl-insight switches appended to upstream commands:
   uses the slime-ascend CI cache under `/home/slime-ascend_CI/slime-ascend/`
   when present, and otherwise prepares Qwen2.5-0.5B-Instruct from ModelScope,
   converts it to Megatron torch_dist, and builds a small dapo-math-17k JSONL
-  from the GSM8K cache.  The slime image is built for the A2 (910B) SoC; on A3
-  it fails with missing `aclnnArange` operator JSONs, so this case requires the
-  A2 8-NPU pool.
+  (from the GSM8K cache when available, otherwise synthetic arithmetic prompts).
+  The `main-latest` image is an A2 (910B) build and fails on A3 with missing
+  `aclnnArange` operator JSONs; use the published A3 image tag
+  `pr-slime-ascend:main-a3-20261208104456` on the A3 8-NPU pool.
 - **verl-omni**: the workflow mirrors the upstream `npu_smoke.yml` setup
   (pinned verl, `sync_npu_stack.sh`, writable HOME cache) and runs the upstream
   `run_gspo_qwen3_omni_thinker_lora_v1_npu_smoke.sh` with appended Hydra
@@ -140,12 +141,13 @@ and include a non-empty reason.
   so no external sandbox credentials are required.  (The old A2 `uniagent`
   image is incompatible with uni-agent main's pinned verl v0.10.0; a working
   A3 image + uni-agent source was validated on the A3 8-NPU pool.)
-- slime case: an A2 8-NPU runner (`linux-aarch64-a2-8`) that can pull
-  `swr.cn-north-4.myhuaweicloud.com/mindspeed/pr-slime-ascend:main-latest`.
-  The workflow prepares `/home/slime-ascend_CI/slime-ascend/` when the runner
-  cache is absent (downloads Qwen2.5-0.5B-Instruct from ModelScope, converts it
-  to Megatron torch_dist, and builds a small dapo-math-17k JSONL from the GSM8K
-  cache).  The A2 image fails on A3 with missing `aclnnArange` operator JSONs.
+- slime case: an A3 8-NPU runner (`linux-aarch64-a3-800i-8`) that can pull
+  `swr.cn-north-4.myhuaweicloud.com/mindspeed/pr-slime-ascend:main-a3-20261208104456`
+  (the A3 build; `main-latest` is A2 and fails on A3 with missing `aclnnArange`
+  operator JSONs).  The workflow prepares `/home/slime-ascend_CI/slime-ascend/`
+  when the runner cache is absent (downloads Qwen2.5-0.5B-Instruct from
+  ModelScope, converts it to Megatron torch_dist, and builds a small
+  dapo-math-17k JSONL from the GSM8K cache or synthetic prompts).
 - verl-omni case: `linux-aarch64-a2-8` runner available to the repository,
   SWR pull access for the verl-omni A2 image, network access for upstream
   `sync_npu_stack.sh` (pip/git builds), and the image's CANN/NPU stack.  The
@@ -177,10 +179,13 @@ and include a non-empty reason.
   response 2048) took close to an hour on A3.
 - `quick_start_demo` passed end-to-end on A3 8 after including promtool and
   Grafana's datasource plugin assets.
-- The A2 `pr-slime-ascend` and `pr-verl-omni-a2` images fail on A3 with
-  missing `aclnnArange` / `aclnnInplaceZero` operator JSONs (SoC mismatch);
-  both cases need the A2 8-NPU runner (no A2 runner was configured on
-  2026-12-31, so these two jobs queue).
+- `slime` passed end-to-end on A3 8 using the published A3 image
+  `pr-slime-ascend:main-a3-20261208104456` (the `main-latest` tag is an A2
+  build and fails on A3 with missing `aclnnArange` operator JSONs).  The A3
+  image tag is from slime-ascend's A3 Dockerfile and has full 910_93 ops.
+- The A2 `pr-verl-omni-a2` image still fails on A3 with missing
+  `aclnnInplaceZero` operator JSONs (SoC mismatch); `verl_omni` needs the A2
+  8-NPU runner (no A2 runner was configured on 2026-12-31, so that job queues).
 - The runners mount `/root/.cache` read-only; jobs set `HF_HOME`,
   `HF_DATASETS_CACHE`, `HF_HUB_CACHE` and `XDG_CACHE_HOME` to a per-job temp
   directory.
