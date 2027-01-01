@@ -291,15 +291,25 @@ jobs:
             cd /workspace/slime-ascend
           fi
           if [ ! -f "${ROOT}/datasets/dapo-math-17k/dapo-math-17k.jsonl" ]; then
-            echo "Building a small dapo-math-17k JSONL from the GSM8K cache..."
+            echo "Building a small dapo-math-17k JSONL..."
             python3 - <<'PY'
           import json
+          import os
           import pandas as pd
-          df = pd.read_parquet("/root/.cache/modelscope/dataset/openai/gsm8k/train.parquet").head(32)
           out = "/home/slime-ascend_CI/slime-ascend/datasets/dapo-math-17k/dapo-math-17k.jsonl"
+          gsm8k = "/root/.cache/modelscope/dataset/openai/gsm8k/train.parquet"
+          rows = []
+          if os.path.exists(gsm8k):
+              df = pd.read_parquet(gsm8k).head(32)
+              rows = [(str(row["question"]), str(row["answer"])) for _, row in df.iterrows()]
+          if not rows:
+              print("GSM8K cache missing; using synthetic arithmetic prompts")
+              for i in range(32):
+                  a, b = i + 2, (i * 3) % 7 + 1
+                  rows.append((f"What is {a} + {b}?", f"#### {a + b}"))
           with open(out, "w") as f:
-              for _, row in df.iterrows():
-                  f.write(json.dumps({"prompt": str(row["question"]), "label": str(row["answer"])}, ensure_ascii=False) + "\n")
+              for prompt, label in rows:
+                  f.write(json.dumps({"prompt": prompt, "label": label}, ensure_ascii=False) + "\n")
           PY
           fi
           test -d /workspace/slime-ascend/slime
